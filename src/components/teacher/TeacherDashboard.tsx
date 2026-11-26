@@ -12,10 +12,15 @@ import { AttendanceRecord, TahfizSubmission, MutabaahEntry, Assignment, Learning
 import { soundEngine } from '../../utils/audio';
 import confetti from 'canvas-confetti';
 import { getStoredMaterials, saveStoredMaterials, MATERIALS_UPDATED_EVENT } from '../../utils/materialsStorage';
+import { getStoredAssignments, saveStoredAssignments, ASSIGNMENTS_UPDATED_EVENT } from '../../utils/assignmentsStorage';
+import { checkMaterialScheduleAccess, getActiveDemoWindow, getUpcomingDemoWindow, formatLocalIsoDate } from '../../utils/materialAccess';
 import { getStoredSubjects, SUBJECTS_UPDATED_EVENT } from '../../utils/subjectsStorage';
 import { getCbtResults, updateCbtTeacherNote, CBT_RESULTS_UPDATED_EVENT } from '../../utils/cbtStorage';
+import { getStoredQuestionBank, QUESTION_BANK_UPDATED_EVENT } from '../../utils/questionBankStorage';
 import { cbtSubjectList, getShuffledQuestionsForStudent, CbtQuestionItem } from '../../data/cbtQuestions';
 import { MaterialReaderModal } from '../common/MaterialReaderModal';
+import { QuestionBankPanel } from './QuestionBankPanel';
+import { CbtPackageManager } from './CbtPackageManager';
 import { 
   UserCheck, 
   Users, 
@@ -90,7 +95,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   const [roster, setRoster] = useState<AttendanceRecord[]>(mockClassRoster);
   const [tahfizList, setTahfizList] = useState<TahfizSubmission[]>(mockTahfizSubmissions);
-  const [assignments, setAssignments] = useState<Assignment[]>(mockAssignments);
+  const [assignments, setAssignments] = useState<Assignment[]>(() => getStoredAssignments());
 
   // Persistent Learning Materials stored in localStorage
   const [materials, setMaterials] = useState<LearningMaterial[]>(() => getStoredMaterials());
@@ -99,30 +104,39 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   // Persistent Subjects synchronized from Admin
   const [subjects, setSubjects] = useState<Subject[]>(() => getStoredSubjects());
 
-  // Sync materials & subjects across browser tabs and same-window events
+  // Sync materials, assignments & subjects across browser tabs and same-window events
   useEffect(() => {
     const handleSync = () => {
       setMaterials(getStoredMaterials());
     };
+    const handleAssignmentsSync = () => {
+      setAssignments(getStoredAssignments());
+    };
     const handleSubjectsSync = () => {
       setSubjects(getStoredSubjects());
     };
-    window.addEventListener('storage', handleSync);
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'madrasahku_learning_materials') setMaterials(getStoredMaterials());
+      if (e.key === 'madrasahku_assignments') setAssignments(getStoredAssignments());
+      if (e.key === 'madrasahku_subjects') setSubjects(getStoredSubjects());
+    };
+    window.addEventListener('storage', handleStorage);
     window.addEventListener(MATERIALS_UPDATED_EVENT, handleSync);
-    window.addEventListener('storage', (e) => {
-      if (e.key === 'madrasahku_subjects') {
-        setSubjects(getStoredSubjects());
-      }
-    });
+    window.addEventListener(ASSIGNMENTS_UPDATED_EVENT, handleAssignmentsSync);
     window.addEventListener(SUBJECTS_UPDATED_EVENT, handleSubjectsSync);
     return () => {
-      window.removeEventListener('storage', handleSync);
+      window.removeEventListener('storage', handleStorage);
       window.removeEventListener(MATERIALS_UPDATED_EVENT, handleSync);
+      window.removeEventListener(ASSIGNMENTS_UPDATED_EVENT, handleAssignmentsSync);
       window.removeEventListener(SUBJECTS_UPDATED_EVENT, handleSubjectsSync);
     };
   }, []);
 
-  // Persistent CBT Exam Simulation Results
+  // Persistent CBT Exam Simulation Results & Question Bank sync
+  const [cbtSubTab, setCbtSubTab] = useState<'paket' | 'hasil'>('paket');
+  const [openPickerSignal, setOpenPickerSignal] = useState<number>(0);
+  const [openNewPkgSignal, setOpenNewPkgSignal] = useState<number>(0);
+  const [questionBank, setQuestionBank] = useState<CbtQuestionItem[]>(() => getStoredQuestionBank());
   const [cbtResults, setCbtResults] = useState<CbtExamResult[]>(() => getCbtResults());
   const [cbtClassFilter, setCbtClassFilter] = useState<string>('all');
   const [cbtSubjectFilter, setCbtSubjectFilter] = useState<string>('all');
@@ -132,16 +146,23 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [cbtDetailTeacherNote, setCbtDetailTeacherNote] = useState<string>('');
   const [cbtNoteSaveToast, setCbtNoteSaveToast] = useState<boolean>(false);
 
-  // Sync CBT results across events and browser storage
+  // Sync CBT results & Question Bank across events and browser storage
   useEffect(() => {
     const handleCbtSync = () => {
       setCbtResults(getCbtResults());
     };
+    const handleBankSync = () => {
+      setQuestionBank(getStoredQuestionBank());
+    };
     window.addEventListener(CBT_RESULTS_UPDATED_EVENT, handleCbtSync);
+    window.addEventListener(QUESTION_BANK_UPDATED_EVENT, handleBankSync);
     window.addEventListener('storage', handleCbtSync);
+    window.addEventListener('storage', handleBankSync);
     return () => {
       window.removeEventListener(CBT_RESULTS_UPDATED_EVENT, handleCbtSync);
+      window.removeEventListener(QUESTION_BANK_UPDATED_EVENT, handleBankSync);
       window.removeEventListener('storage', handleCbtSync);
+      window.removeEventListener('storage', handleBankSync);
     };
   }, []);
 
@@ -203,9 +224,25 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   // Selected for evaluation
   const [selectedSubmission, setSelectedSubmission] = useState<TahfizSubmission | null>(null);
-  const [selectedAssignmentToGrade, setSelectedAssignmentToGrade] = useState<Assignment | null>(mockAssignments[0]);
+  const [selectedAssignmentToGrade, setSelectedAssignmentToGrade] = useState<Assignment | null>(() => getStoredAssignments()[0] || null);
   const [assignedGradeInput, setAssignedGradeInput] = useState<number>(95);
   const [assignedFeedbackInput, setAssignedFeedbackInput] = useState<string>('Analisis tajwid sudah sangat baik dan terstruktur.');
+
+  // New Assignment Modal State ("Buat Tugas Baru untuk Siswa")
+  const [newAssignmentModal, setNewAssignmentModal] = useState(false);
+  const [asgTitle, setAsgTitle] = useState('');
+  const [asgSubject, setAsgSubject] = useState("Al-Qur'an Hadis");
+  const [asgCategory, setAsgCategory] = useState<'kemenag' | 'umum'>('kemenag');
+  const [asgGrade, setAsgGrade] = useState<number>(2);
+  const [asgDueDate, setAsgDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 3);
+    return formatLocalIsoDate(d);
+  });
+  const [asgPoints, setAsgPoints] = useState<number>(100);
+  const [asgFormat, setAsgFormat] = useState<Assignment['submissionFormat']>('dokumen');
+  const [asgInstructions, setAsgInstructions] = useState('');
+  const [assignmentSuccessToast, setAssignmentSuccessToast] = useState<string | null>(null);
 
   // Mutabaah Validation State
   const [mutabaahEntry, setMutabaahEntry] = useState<MutabaahEntry>(mockMutabaahToday);
@@ -218,16 +255,18 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [evalNotes, setEvalNotes] = useState<string>('Qalqalah kubra pada huruf Dal sangat mantap dan jelas.');
   const [evalSuccess, setEvalSuccess] = useState(false);
 
-  // New Material Modal State
+  // New / Edit Material Modal State with Schedule Access Window
   const [newMaterialModal, setNewMaterialModal] = useState(false);
+  const [editingMaterialId, setEditingMaterialId] = useState<string | null>(null);
   const [matTitle, setMatTitle] = useState('');
   const [matSubject, setMatSubject] = useState("Al-Qur'an Hadis");
   const [matCategory, setMatCategory] = useState<'kemenag' | 'umum'>('kemenag');
-  const [matGrade, setMatGrade] = useState<number>(0); // 0 = Semua Tingkat Kelas (1-6)
+  const [matGrade, setMatGrade] = useState<number>(2);
   const [matFormat, setMatFormat] = useState<LearningMaterial['format']>('Video');
-  const [matStatus, setMatStatus] = useState<'Diterbitkan' | 'Terjadwal'>('Diterbitkan');
-  const [matDate, setMatDate] = useState('2026-11-07');
-  const [matTime, setMatTime] = useState('07:30 WIB');
+  const [matStatus, setMatStatus] = useState<'Diterbitkan' | 'Terjadwal'>('Terjadwal');
+  const [matDate, setMatDate] = useState(() => formatLocalIsoDate(new Date()));
+  const [matAccessStart, setMatAccessStart] = useState('07:30');
+  const [matAccessEnd, setMatAccessEnd] = useState('09:30');
   const [matDesc, setMatDesc] = useState('');
   const [uploadedDocName, setUploadedDocName] = useState<string | null>(null);
   const [uploadedDocSize, setUploadedDocSize] = useState<string | null>(null);
@@ -284,14 +323,6 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     setTeacherReplyTag(tag);
   };
 
-  // Question Bank Generator State
-  const [subjectTopic, setSubjectTopic] = useState("Hukum Tajwid Nun Mati & Tanwin");
-  const [generatedQuestions, setGeneratedQuestions] = useState<Array<{ id: string; q: string; answer: string; type: string }>>([
-    { id: '1', q: "Jelaskan perbedaan antara Idzhar Halqi dan Idgham Bighunnah beserta masing-masing 2 hurufnya!", answer: "Idzhar dibaca jelas tanpa dengung, Idgham melebur dengan dengung 2 harakat.", type: "Uraian Singkat" },
-    { id: '2', q: "Berapakah jumlah rakaat shalat Idul Fitri dan berapakah takbir pada rakaat pertama?", answer: "2 rakaat, 7 kali takbir di rakaat pertama.", type: "Pilihan Ganda" },
-    { id: '3', q: "Sebutkan nama gelar yang diberikan kepada Sahabat Abu Bakar?", answer: "Ash-Shiddiq (Yang membenarkan).", type: "Isian" }
-  ]);
-
   // Attendance Handlers
   const handleMarkAllPresent = () => {
     soundEngine.playSuccess();
@@ -337,22 +368,73 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     soundEngine.playReward();
     confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
 
-    setAssignments(prev => prev.map(a => {
+    const updated = assignments.map(a => {
       if (a.id === selectedAssignmentToGrade.id) {
         return {
           ...a,
           status: 'dinilai' as const,
           studentSubmission: {
             ...a.studentSubmission,
-            submittedAt: a.studentSubmission?.submittedAt || '2026-11-04 07:15',
+            submittedAt: a.studentSubmission?.submittedAt || new Date().toISOString().replace('T', ' ').substring(0, 16),
             grade: assignedGradeInput,
             feedback: assignedFeedbackInput
           }
         };
       }
       return a;
-    }));
-    alert("Nilai tugas berhasil disimpan dan langsung diperbarui di Rapor Siswa & Dashboard Orang Tua!");
+    });
+    setAssignments(updated);
+    saveStoredAssignments(updated);
+    const updatedSelected = updated.find(a => a.id === selectedAssignmentToGrade.id) || null;
+    setSelectedAssignmentToGrade(updatedSelected);
+    setAssignmentSuccessToast('Nilai tugas berhasil disimpan & langsung tampil di Dashboard Siswa!');
+    setTimeout(() => setAssignmentSuccessToast(null), 3500);
+  };
+
+  const handleCreateAssignment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!asgTitle.trim() || !asgInstructions.trim()) return;
+    soundEngine.playReward();
+    confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
+
+    const matchedSub = subjects.find(s => s.name === asgSubject);
+    const newAsg: Assignment = {
+      id: `asg_${Date.now()}`,
+      title: asgTitle.trim(),
+      subjectId: matchedSub?.id || `sbj_${asgSubject.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+      subjectName: asgSubject,
+      category: matchedSub?.category || asgCategory,
+      grade: asgGrade,
+      dueDate: asgDueDate,
+      points: asgPoints || 100,
+      instructions: asgInstructions.trim(),
+      submissionFormat: asgFormat,
+      status: 'belum_selesai',
+      createdByTeacher: activeTeacherName,
+      createdAt: new Date().toISOString().replace('T', ' ').substring(0, 16)
+    };
+
+    const updated = [newAsg, ...assignments];
+    setAssignments(updated);
+    saveStoredAssignments(updated);
+    setSelectedAssignmentToGrade(newAsg);
+    setNewAssignmentModal(false);
+    setAsgTitle('');
+    setAsgInstructions('');
+    setAssignmentSuccessToast(`Tugas "${newAsg.title}" berhasil dikirim ke ${asgGrade === 0 ? 'Semua Kelas (1–6)' : `Kelas ${asgGrade}`}!`);
+    setTimeout(() => setAssignmentSuccessToast(null), 4000);
+  };
+
+  const handleDeleteAssignment = (id: string, title: string) => {
+    soundEngine.playClick();
+    if (window.confirm(`Hapus tugas "${title}" dari daftar tugas siswa?`)) {
+      const updated = assignments.filter(a => a.id !== id);
+      setAssignments(updated);
+      saveStoredAssignments(updated);
+      if (selectedAssignmentToGrade?.id === id) {
+        setSelectedAssignmentToGrade(updated[0] || null);
+      }
+    }
   };
 
   const handleValidateMutabaah = () => {
@@ -394,57 +476,123 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     }, 1200);
   };
 
+  const handleOpenNewMaterialModal = () => {
+    const activeWin = getActiveDemoWindow();
+    setEditingMaterialId(null);
+    setMatTitle('');
+    setMatDesc('');
+    setMatGrade(2);
+    setMatDate(activeWin.date);
+    setMatAccessStart(activeWin.startTime);
+    setMatAccessEnd(activeWin.endTime);
+    setMatStatus('Diterbitkan');
+    setUploadedDocName(null);
+    setUploadedDocSize(null);
+    setNewMaterialModal(true);
+  };
+
+  const handleOpenEditMaterialSchedule = (mat: LearningMaterial) => {
+    const access = checkMaterialScheduleAccess(mat);
+    setEditingMaterialId(mat.id);
+    setMatTitle(mat.title);
+    setMatSubject(mat.subjectName);
+    setMatCategory(mat.category);
+    setMatGrade(mat.grade);
+    setMatFormat(mat.format);
+    setMatStatus(mat.status === 'Draf' ? 'Terjadwal' : mat.status);
+    setMatDate(mat.scheduledDate);
+    setMatAccessStart(access.startTime);
+    setMatAccessEnd(access.endTime);
+    setMatDesc(mat.description);
+    setUploadedDocName(mat.documentFileName || null);
+    setUploadedDocSize(mat.documentFileSize || null);
+    setNewMaterialModal(true);
+  };
+
   const handleCreateMaterial = (e: React.FormEvent) => {
     e.preventDefault();
     if (!matTitle) return;
     soundEngine.playSuccess();
-    const newM: LearningMaterial = {
-      id: `mat_${Date.now()}`,
-      title: matTitle.trim(),
-      subjectId: `sbj_${matSubject.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
-      subjectName: matSubject,
-      category: matCategory,
-      grade: matGrade,
-      format: matFormat,
-      scheduledDate: matDate || new Date().toISOString().split('T')[0],
-      scheduledTime: matTime || '07:30 WIB',
-      status: matStatus,
-      description: uploadedDocName 
-        ? `${matDesc || 'Materi pembelajaran terintegrasi kurikulum madrasah.'} (Lampiran: ${uploadedDocName} - ${uploadedDocSize || '2.4 MB'})`
-        : (matDesc || 'Materi pembelajaran terintegrasi kurikulum madrasah.'),
-      teacherName: activeTeacherName,
-      documentFileName: uploadedDocName || (matFormat === 'Dokumen PDF' ? `${matTitle.trim().replace(/\s+/g, '_')}.pdf` : undefined),
-      documentFileSize: uploadedDocSize || '2.4 MB',
-      contentBody: matDesc || 'Silakan pelajari bab materi ini dan catat poin-poin penting untuk persiapan kuis dan tugas madrasah.',
-      keyTakeaways: [
-        `Materi ajar resmi ${matSubject} Kelas ${matGrade}.`,
-        'Dapat diakses langsung di aplikasi tanpa harus mengunduh berkas.',
-        'Mengacu pada kurikulum terpadu Madrasah Ibtidaiyah.'
-      ],
-      pages: [
-        {
-          pageNumber: 1,
-          heading: `Pengantar Materi: ${matTitle.trim()}`,
-          subheading: `Mata Pelajaran ${matSubject} · Kelas ${matGrade}`,
-          paragraphs: [
-            matDesc || 'Materi ajar resmi dari guru pengampu telah diterbitkan dan dapat langsung diakses oleh santri secara online.',
-            'Pelajari setiap pembahasan dengan seksama dan catat kaidah-kaidah penting di buku tulis madrasah ananda masing-masing.'
-          ],
-          keyPoints: [
-            'Dapat diakses langsung oleh siswa secara online tanpa perlu unduh.',
-            'Tersedia tombol suara panduan untuk mendengarkan isi materi.'
-          ],
-          exercisePrompt: `Apa tujuan pembelajaran dari materi "${matTitle.trim()}"?`,
-          exerciseAnswer: 'Memperkuat pemahaman materi ajar santri dan membangun akhlak mulia sesuai nilai-nilai madrasah.'
+
+    const formattedWindow = `${matAccessStart} - ${matAccessEnd} WIB`;
+    const effectiveDate = matDate || formatLocalIsoDate(new Date());
+
+    if (editingMaterialId) {
+      const updated = materials.map((m) => {
+        if (m.id === editingMaterialId) {
+          return {
+            ...m,
+            title: matTitle.trim(),
+            subjectName: matSubject,
+            category: matCategory,
+            grade: matGrade,
+            format: matFormat,
+            scheduledDate: effectiveDate,
+            scheduledTime: formattedWindow,
+            accessStartTime: matAccessStart,
+            accessEndTime: matAccessEnd,
+            accessMode: 'terjadwal' as const,
+            status: matStatus,
+            description: matDesc || m.description
+          };
         }
-      ]
-    };
-    
-    const updated = [newM, ...materials];
-    setMaterials(updated);
-    saveStoredMaterials(updated);
+        return m;
+      });
+      setMaterials(updated);
+      saveStoredMaterials(updated);
+    } else {
+      const newM: LearningMaterial = {
+        id: `mat_${Date.now()}`,
+        title: matTitle.trim(),
+        subjectId: `sbj_${matSubject.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+        subjectName: matSubject,
+        category: matCategory,
+        grade: matGrade,
+        format: matFormat,
+        scheduledDate: effectiveDate,
+        scheduledTime: formattedWindow,
+        accessStartTime: matAccessStart,
+        accessEndTime: matAccessEnd,
+        accessMode: 'terjadwal',
+        status: matStatus,
+        description: uploadedDocName 
+          ? `${matDesc || 'Materi pembelajaran terintegrasi kurikulum madrasah.'} (Lampiran: ${uploadedDocName} - ${uploadedDocSize || '2.4 MB'})`
+          : (matDesc || 'Materi pembelajaran terintegrasi kurikulum madrasah.'),
+        teacherName: activeTeacherName,
+        documentFileName: uploadedDocName || (matFormat === 'Dokumen PDF' ? `${matTitle.trim().replace(/\s+/g, '_')}.pdf` : undefined),
+        documentFileSize: uploadedDocSize || '2.4 MB',
+        contentBody: matDesc || 'Silakan pelajari bab materi ini dan catat poin-poin penting untuk persiapan kuis dan tugas madrasah.',
+        keyTakeaways: [
+          `Materi ajar resmi ${matSubject} Kelas ${matGrade === 0 ? '1–6' : matGrade}.`,
+          `Dapat dibuka siswa sesuai jadwal belajar (${effectiveDate}, ${formattedWindow}).`,
+          'Mengacu pada kurikulum terpadu Madrasah Ibtidaiyah.'
+        ],
+        pages: [
+          {
+            pageNumber: 1,
+            heading: `Pengantar Materi: ${matTitle.trim()}`,
+            subheading: `Mata Pelajaran ${matSubject} · Kelas ${matGrade === 0 ? 'Semua' : matGrade}`,
+            paragraphs: [
+              matDesc || 'Materi ajar resmi dari guru pengampu telah diterbitkan dan dapat langsung diakses oleh santri secara online sesuai jadwal pembelajaran.',
+              'Pelajari setiap pembahasan dengan seksama dan catat kaidah-kaidah penting di buku tulis madrasah ananda masing-masing.'
+            ],
+            keyPoints: [
+              'Dapat diakses langsung oleh siswa secara online tanpa perlu unduh.',
+              `Jam akses pembelajaran: ${formattedWindow}.`
+            ],
+            exercisePrompt: `Apa tujuan pembelajaran dari materi "${matTitle.trim()}"?`,
+            exerciseAnswer: 'Memperkuat pemahaman materi ajar santri dan membangun akhlak mulia sesuai nilai-nilai madrasah.'
+          }
+        ]
+      };
+      
+      const updated = [newM, ...materials];
+      setMaterials(updated);
+      saveStoredMaterials(updated);
+    }
 
     setNewMaterialModal(false);
+    setEditingMaterialId(null);
     setMatTitle('');
     setMatDesc('');
     setUploadedDocName(null);
@@ -568,7 +716,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             }`}
           >
             <Shuffle className="w-3.5 h-3.5 text-emerald-400" />
-            <span>📊 Hasil Simulasi CBT</span>
+            <span>🖥️ Menu CBT & Hasil</span>
             <span className="px-1.5 py-0.2 bg-emerald-500 text-slate-950 text-[10px] rounded-full font-black ml-1">
               {cbtResults.length}
             </span>
@@ -583,11 +731,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </button>
           <button
             onClick={() => { soundEngine.playClick(); setActiveTab('bank_soal'); }}
-            className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap ${
+            className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
               activeTab === 'bank_soal' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-300 hover:text-white'
             }`}
           >
-            ⚡ Bank Soal & Rapor
+            <span>⚡ Bank Soal</span>
+            <span className="px-1.5 py-0.2 bg-indigo-500 text-white text-[10px] rounded-full font-black">
+              {questionBank.length}
+            </span>
           </button>
           <button
             onClick={() => { soundEngine.playClick(); setActiveTab('penghubung'); }}
@@ -793,105 +944,176 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
           </div>
 
-          {/* Subtab 1: Tugas Siswa Multi-Format */}
+          {/* Subtab 1: Tugas Siswa Multi-Format & Buat Tugas Baru */}
           {gradingSubTab === 'tugas' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-6 space-y-3">
-                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                  Daftar Tugas Masuk
-                </h4>
-                {assignments.map((asg) => (
-                  <div
-                    key={asg.id}
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setSelectedAssignmentToGrade(asg);
-                      setAssignedGradeInput(asg.studentSubmission?.grade || 95);
-                      setAssignedFeedbackInput(asg.studentSubmission?.feedback || 'Tugas telah diperiksa dengan sangat baik.');
-                    }}
-                    className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-                      selectedAssignmentToGrade?.id === asg.id
-                        ? 'bg-blue-50/70 border-blue-400 ring-2 ring-blue-200'
-                        : 'bg-white hover:bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="font-bold text-blue-900">{asg.subjectName}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        asg.status === 'sudah_dikumpulkan' || asg.status === 'dinilai'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}>
-                        {asg.status === 'dinilai' ? 'Sudah Dinilai' : 'Perlu Diperiksa'}
-                      </span>
-                    </div>
-                    <div className="font-bold text-slate-800 text-sm">{asg.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-1">
-                      Format: {asg.submissionFormat} · Santri: Ahmad Fauzi Mubarak (Kelas 2)
-                    </div>
+            <div className="space-y-4">
+              {assignmentSuccessToast && (
+                <div className="p-3.5 rounded-2xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between shadow-sm animate-in fade-in">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-100" />
+                    <span>{assignmentSuccessToast}</span>
                   </div>
-                ))}
+                  <button onClick={() => setAssignmentSuccessToast(null)} className="text-white/80 hover:text-white cursor-pointer">✕</button>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/70 border border-blue-200 rounded-2xl p-4">
+                <div>
+                  <h4 className="font-bold text-blue-950 text-sm">Kelola & Berikan Tugas ke Siswa</h4>
+                  <p className="text-xs text-blue-800/80">
+                    Buat tugas baru untuk kelas tertentu atau seluruh kelas. Tugas otomatis tersinkron ke Dashboard Siswa & Orang Tua.
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setNewAssignmentModal(true);
+                  }}
+                  className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Buat Tugas Baru untuk Siswa</span>
+                </button>
               </div>
 
-              {/* Grading Form Pane */}
-              <div className="lg:col-span-6 bg-slate-50 rounded-2xl border border-slate-200 p-5 space-y-4 text-xs">
-                {selectedAssignmentToGrade ? (
-                  <>
-                    <div className="border-b border-slate-200 pb-3">
-                      <span className="text-slate-400 font-bold uppercase text-[10px]">Pusat Penilaian Tugas</span>
-                      <h4 className="text-base font-bold text-slate-900 font-serif">
-                        {selectedAssignmentToGrade.title}
-                      </h4>
-                      <p className="text-slate-600 text-[11px] mt-0.5">
-                        Santri: Ahmad Fauzi Mubarak · Tenggat: {selectedAssignmentToGrade.dueDate}
-                      </p>
-                    </div>
-
-                    <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-1">
-                      <div className="font-bold text-slate-700">Lampiran Jawaban Siswa:</div>
-                      <div className="font-mono text-emerald-800 text-[11px]">
-                        📎 {selectedAssignmentToGrade.studentSubmission?.fileName || 'Rekaman_Suara_Hafalan_AlKautsar.webm'}
-                      </div>
-                      <p className="text-slate-600 italic text-[11px]">
-                        "{selectedAssignmentToGrade.studentSubmission?.textResponse || 'Assalamu\'alaikum Ustadz, berikut rekaman bacaan surat Al-Kautsar ayat 1-3.'}"
-                      </p>
-                    </div>
-
-                    <div>
-                      <label className="font-bold text-slate-700 block mb-1">
-                        Input Nilai Angka (0–100):
-                      </label>
-                      <input
-                        type="number"
-                        value={assignedGradeInput}
-                        onChange={(e) => setAssignedGradeInput(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="font-bold text-slate-700 block mb-1">
-                        Catatan Evaluasi & Masukan Ustadz:
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={assignedFeedbackInput}
-                        onChange={(e) => setAssignedFeedbackInput(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white resize-none"
-                      />
-                    </div>
-
-                    <button
-                      onClick={handleGradeAssignment}
-                      className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-6 space-y-3">
+                  <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                    Daftar Tugas Siswa ({assignments.length})
+                  </h4>
+                  {assignments.map((asg) => (
+                    <div
+                      key={asg.id}
+                      onClick={() => {
+                        soundEngine.playClick();
+                        setSelectedAssignmentToGrade(asg);
+                        setAssignedGradeInput(asg.studentSubmission?.grade || 95);
+                        setAssignedFeedbackInput(asg.studentSubmission?.feedback || 'Tugas telah diperiksa dengan sangat baik.');
+                      }}
+                      className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+                        selectedAssignmentToGrade?.id === asg.id
+                          ? 'bg-blue-50/70 border-blue-400 ring-2 ring-blue-200'
+                          : 'bg-white hover:bg-slate-50 border-slate-200'
+                      }`}
                     >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Simpan & Kirim Nilai Tugas</span>
-                    </button>
-                  </>
-                ) : (
-                  <div className="text-center py-10 text-slate-400">Pilih tugas di sebelah kiri untuk menilai.</div>
-                )}
+                      <div className="flex items-center justify-between text-xs mb-1 gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-blue-900">{asg.subjectName}</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                            {asg.grade === 0 ? 'Semua Kelas' : `Kelas ${asg.grade}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            asg.status === 'dinilai'
+                              ? 'bg-blue-100 text-blue-800'
+                              : asg.status === 'sudah_dikumpulkan'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {asg.status === 'dinilai' ? `Dinilai (${asg.studentSubmission?.grade ?? '-'})` : asg.status === 'sudah_dikumpulkan' ? 'Perlu Diperiksa' : 'Belum Dikumpulkan'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteAssignment(asg.id, asg.title);
+                            }}
+                            title="Hapus tugas ini"
+                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="font-bold text-slate-800 text-sm">{asg.title}</div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        Format: {asg.submissionFormat} · Tenggat: {asg.dueDate}
+                        {asg.studentSubmission?.studentName ? ` · Pengumpul: ${asg.studentSubmission.studentName}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Grading Form Pane */}
+                <div className="lg:col-span-6 bg-slate-50 rounded-2xl border border-slate-200 p-5 space-y-4 text-xs">
+                  {selectedAssignmentToGrade ? (
+                    <>
+                      <div className="border-b border-slate-200 pb-3">
+                        <span className="text-slate-400 font-bold uppercase text-[10px]">Detail & Penilaian Tugas</span>
+                        <h4 className="text-base font-bold text-slate-900 font-serif">
+                          {selectedAssignmentToGrade.title}
+                        </h4>
+                        <p className="text-slate-600 text-[11px] mt-0.5">
+                          Target: {selectedAssignmentToGrade.grade === 0 ? 'Semua Kelas (1–6)' : `Kelas ${selectedAssignmentToGrade.grade}`} · Tenggat: {selectedAssignmentToGrade.dueDate}
+                        </p>
+                      </div>
+
+                      <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-1.5">
+                        <div className="font-bold text-slate-700">Instruksi Tugas:</div>
+                        <p className="text-slate-600 text-[11px] leading-relaxed">
+                          {selectedAssignmentToGrade.instructions}
+                        </p>
+                      </div>
+
+                      <div className="p-3 bg-white rounded-xl border border-slate-200 space-y-1">
+                        <div className="font-bold text-slate-700">Jawaban Siswa:</div>
+                        {selectedAssignmentToGrade.studentSubmission ? (
+                          <>
+                            <div className="font-mono text-emerald-800 text-[11px]">
+                              📎 {selectedAssignmentToGrade.studentSubmission.fileName || (selectedAssignmentToGrade.studentSubmission.audioRecorded ? 'Rekaman_Audio_Tugas.webm' : 'Jawaban Teks Uraian')}
+                            </div>
+                            {selectedAssignmentToGrade.studentSubmission.textResponse && (
+                              <p className="text-slate-600 italic text-[11px]">
+                                "{selectedAssignmentToGrade.studentSubmission.textResponse}"
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <div className="text-amber-700 italic text-[11px]">
+                            Belum ada siswa yang mengumpulkan tugas ini. Anda tetap dapat menyiapkan penilaian setelah siswa mengumpulkan.
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="font-bold text-slate-700 block mb-1">
+                          Input Nilai Angka (0–{selectedAssignmentToGrade.points || 100}):
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={selectedAssignmentToGrade.points || 100}
+                          value={assignedGradeInput}
+                          onChange={(e) => setAssignedGradeInput(Number(e.target.value))}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-bold text-slate-700 block mb-1">
+                          Catatan Evaluasi & Masukan Ustadz:
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={assignedFeedbackInput}
+                          onChange={(e) => setAssignedFeedbackInput(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white resize-none"
+                        />
+                      </div>
+
+                      <button
+                        onClick={handleGradeAssignment}
+                        className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Simpan & Kirim Nilai Tugas</span>
+                      </button>
+                    </>
+                  ) : (
+                    <div className="text-center py-10 text-slate-400">Pilih tugas di sebelah kiri untuk menilai atau buat tugas baru.</div>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -1077,67 +1299,126 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       {activeTab === 'cbt_results' && (
         <div className="space-y-6 animate-in fade-in">
           
-          {/* Header Card */}
+          {/* Header Card & Sub-Navigation Menu CBT */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-2xs space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
                     <Shuffle className="w-4 h-4" />
                   </span>
                   <h3 className="font-bold text-slate-900 text-lg font-serif">
-                    Rekapitulasi & Analisis Hasil Simulasi CBT Santri
+                    Menu Ujian CBT: Paket Soal & Hasil Simulasi Santri
                   </h3>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  Pantau perolehan nilai simulasi asesmen per mata pelajaran, tingkat ketuntasan KKM (70), serta lembar jawaban santri secara real-time.
+                  Ambil soal dari Bank Soal ke paket ujian CBT, atur pengacakan soal otomatis per siswa, serta pantau nilai hasil simulasi santri.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => {
-                    soundEngine.playSuccess();
-                    const headers = ['NIS', 'Nama Santri', 'Kelas', 'Mata Pelajaran', 'Skor', 'Benar', 'Salah', 'Predikat', 'Status KKM', 'Tanggal Selesai', 'Kode Paket'];
-                    const rows = filteredCbtResults.map((r: CbtExamResult) => [
-                      r.studentNis,
-                      `"${r.studentName}"`,
-                      `"${r.className}"`,
-                      `"${r.subjectName}"`,
-                      r.score,
-                      r.correctCount,
-                      r.wrongCount,
-                      r.predicate,
-                      r.isPassed ? 'Tuntas' : 'Remidial',
-                      `"${r.completedAt}"`,
-                      r.packageCode
-                    ]);
-                    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e: (string | number)[]) => e.join(','))].join('\n');
-                    const encodedUri = encodeURI(csvContent);
-                    const link = document.createElement('a');
-                    link.setAttribute('href', encodedUri);
-                    link.setAttribute('download', `Rekap_Hasil_CBT_MI_Darul_Ulum_${Date.now()}.csv`);
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
+                    soundEngine.playClick();
+                    setCbtSubTab('paket');
+                    setOpenPickerSignal((s) => s + 1);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Ekspor CSV</span>
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Ambil Soal dari Bank Soal</span>
                 </button>
                 <button
                   onClick={() => {
                     soundEngine.playClick();
-                    window.print();
+                    setCbtSubTab('paket');
+                    setOpenNewPkgSignal((s) => s + 1);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Cetak Rekap</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Paket CBT Baru</span>
                 </button>
+                {cbtSubTab === 'hasil' && (
+                  <>
+                    <button
+                      onClick={() => {
+                        soundEngine.playSuccess();
+                        const headers = ['NIS', 'Nama Santri', 'Kelas', 'Mata Pelajaran', 'Skor', 'Benar', 'Salah', 'Predikat', 'Status KKM', 'Tanggal Selesai', 'Kode Paket'];
+                        const rows = filteredCbtResults.map((r: CbtExamResult) => [
+                          r.studentNis,
+                          `"${r.studentName}"`,
+                          `"${r.className}"`,
+                          `"${r.subjectName}"`,
+                          r.score,
+                          r.correctCount,
+                          r.wrongCount,
+                          r.predicate,
+                          r.isPassed ? 'Tuntas' : 'Remidial',
+                          `"${r.completedAt}"`,
+                          r.packageCode
+                        ]);
+                        const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e: (string | number)[]) => e.join(','))].join('\n');
+                        const encodedUri = encodeURI(csvContent);
+                        const link = document.createElement('a');
+                        link.setAttribute('href', encodedUri);
+                        link.setAttribute('download', `Rekap_Hasil_CBT_MI_Darul_Ulum_${Date.now()}.csv`);
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Ekspor CSV</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        soundEngine.playClick();
+                        window.print();
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Cetak Rekap</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
+
+            {/* Sub-Tab Switcher inside Menu CBT */}
+            <div className="flex flex-wrap items-center gap-2 bg-slate-100 p-1.5 rounded-2xl w-fit">
+              <button
+                onClick={() => { soundEngine.playClick(); setCbtSubTab('paket'); }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  cbtSubTab === 'paket' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Paket & Soal CBT (Ambil dari Bank Soal)</span>
+              </button>
+              <button
+                onClick={() => { soundEngine.playClick(); setCbtSubTab('hasil'); }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  cbtSubTab === 'hasil' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-blue-600" />
+                <span>Rekap & Analisis Hasil CBT ({cbtResults.length})</span>
+              </button>
+            </div>
+
+            {cbtSubTab === 'paket' && (
+              <CbtPackageManager
+                activeTeacherName={activeTeacherName}
+                externalOpenPickerSignal={openPickerSignal}
+                externalOpenNewPackageSignal={openNewPkgSignal}
+              />
+            )}
+
+            {cbtSubTab === 'hasil' && (
+              <div className="space-y-6">
 
             {/* KPI Metric Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1417,6 +1698,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </table>
             </div>
 
+              </div>
+            )}
+
           </div>
 
         </div>
@@ -1444,7 +1728,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               </button>
               <button
                 onClick={() => {
-                  setNewMaterialModal(true);
+                  handleOpenNewMaterialModal();
                   setTimeout(() => handleTriggerTeacherFile(), 150);
                 }}
                 className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
@@ -1453,7 +1737,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <span>Upload dari File Manager</span>
               </button>
               <button
-                onClick={() => setNewMaterialModal(true)}
+                onClick={handleOpenNewMaterialModal}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Plus className="w-4 h-4" />
@@ -1463,11 +1747,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
 
           {/* Persistence status banner */}
-          <div className="flex items-center justify-between bg-blue-50/70 border border-blue-200/80 rounded-xl px-4 py-2.5 text-xs text-blue-950">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-blue-50/70 border border-blue-200/80 rounded-xl px-4 py-2.5 text-xs text-blue-950">
             <div className="flex items-center gap-2">
-              <Save className="w-4 h-4 text-blue-700 shrink-0" />
+              <Clock className="w-4 h-4 text-blue-700 shrink-0" />
               <span>
-                <strong>Penyimpanan Otomatis Aktif:</strong> Materi yang Anda unggah otomatis tersimpan di penyimpanan lokal dan <strong>tidak akan hilang saat Anda berganti menu ataupun me-refresh halaman</strong>.
+                <strong>Pembatasan Waktu Akses Siswa Aktif:</strong> Siswa hanya dapat membuka materi selama jam & tanggal akses yang Anda jadwalkan di bawah ini.
               </span>
             </div>
             <span className="font-mono text-[11px] text-blue-800 font-bold shrink-0">
@@ -1476,96 +1760,87 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {materials.map((mat) => (
+            {materials.map((mat) => {
+              const access = checkMaterialScheduleAccess(mat);
+              return (
               <div key={mat.id} className="p-5 rounded-2xl border border-slate-200 hover:border-emerald-300 transition-all flex flex-col justify-between bg-white shadow-2xs">
                 <div>
-                  <div className="flex items-center justify-between text-xs mb-2">
+                  <div className="flex items-center justify-between text-xs mb-2 gap-2">
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                       mat.category === 'kemenag' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-indigo-50 text-indigo-800 border border-indigo-200'
                     }`}>
-                      {mat.subjectName} ({mat.category === 'kemenag' ? 'Kemenag' : 'Umum'})
+                      {mat.subjectName} · {mat.grade === 0 ? 'Semua Kls' : `Kls ${mat.grade}`}
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                      mat.status === 'Diterbitkan' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      access.isAccessible ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                     }`}>
-                      {mat.status}
+                      {access.isAccessible ? '🔓 Dibuka Siswa' : '🔒 Terkunci Jadwal'}
                     </span>
                   </div>
                   <h4 className="font-bold text-slate-900 text-sm mb-1.5">{mat.title}</h4>
-                  <p className="text-xs text-slate-600 leading-relaxed mb-3">{mat.description}</p>
+                  <p className="text-xs text-slate-600 leading-relaxed mb-3 line-clamp-2">{mat.description}</p>
+
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-[11px] text-slate-600 space-y-1 mb-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Tanggal Akses:</span>
+                      <span className="font-semibold text-slate-800">{mat.scheduledDate}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Jam Akses Siswa:</span>
+                      <span className="font-mono font-bold text-emerald-800">{access.scheduleWindowText}</span>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
-                  <button
-                    onClick={() => {
-                      soundEngine.playSuccess();
-                      setPreviewMaterial(mat);
-                    }}
-                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition-colors self-start"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    <span>Lihat Tampilan Siswa (Online)</span>
-                  </button>
+                <div className="pt-3 border-t border-slate-100 flex flex-col gap-2 text-xs text-slate-500">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => {
+                        soundEngine.playSuccess();
+                        setPreviewMaterial(mat);
+                      }}
+                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Pratinjau Siswa</span>
+                    </button>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
-                    <span className="font-semibold text-emerald-700">{mat.format}</span>
+                    <button
+                      onClick={() => {
+                        soundEngine.playClick();
+                        handleOpenEditMaterialSchedule(mat);
+                      }}
+                      className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Atur Waktu</span>
+                    </button>
+
                     <button
                       onClick={() => handleDeleteMaterial(mat.id, mat.title)}
                       title={`Hapus materi "${mat.title}"`}
-                      className="p-1 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
+                      className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* TAB 4: BANK SOAL & RAPOR */}
+      {/* TAB 4: BANK SOAL TERPADU */}
       {activeTab === 'bank_soal' && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-2xs space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
-            <div>
-              <h3 className="font-bold text-slate-900 text-lg font-serif">
-                Bank Soal & Penilaian Otomatis
-              </h3>
-              <p className="text-xs text-slate-500">
-                Penyusunan kisi-kisi soal asesmen madrasah dan kuis gamifikasi interaktif.
-              </p>
-            </div>
-            <button
-              onClick={() => {
-                soundEngine.playReward();
-                setGeneratedQuestions([
-                  { id: String(Date.now()), q: `Sebutkan 3 contoh perbuatan adab makan yang diajarkan Rasulullah SAW!`, answer: "Membaca bismillah, menggunakan tangan kanan, dan tidak mencela makanan.", type: "Uraian Singkat" },
-                  ...generatedQuestions
-                ]);
-              }}
-              className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Generate Soal Otomatis</span>
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {generatedQuestions.map((q, idx) => (
-              <div key={q.id} className="p-4 rounded-2xl border border-slate-200 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-blue-900">Butir #{idx + 1} · {q.type}</span>
-                  <span className="text-slate-400">Bobot: 10 Poin</span>
-                </div>
-                <p className="text-sm font-semibold text-slate-800">{q.q}</p>
-                <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200/60">
-                  <span className="font-bold">Kunci Jawaban: </span> {q.answer}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <QuestionBankPanel
+          activeTeacherName={activeTeacherName}
+          onNavigateToCbt={() => {
+            setActiveTab('cbt_results');
+            setCbtSubTab('paket');
+          }}
+        />
       )}
 
       {/* TAB 5: BUKU PENGHUBUNG DIGITAL & KONSULTASI WALI SANTRI */}
@@ -1787,48 +2062,51 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </div>
       )}
 
-      {/* Modal Buat & Jadwalkan Materi Baru */}
+      {/* Modal Buat & Jadwalkan Materi Baru / Atur Waktu Akses */}
       {newMaterialModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900 font-serif">Buat & Jadwalkan Materi Pelajaran</h3>
-              <button onClick={() => setNewMaterialModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+              <h3 className="text-base font-bold text-slate-900 font-serif">
+                {editingMaterialId ? 'Atur Jadwal & Waktu Akses Materi' : 'Buat & Jadwalkan Materi Pelajaran'}
+              </h3>
+              <button onClick={() => setNewMaterialModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">✕</button>
             </div>
 
             <form onSubmit={handleCreateMaterial} className="space-y-3 text-xs">
-              {/* Native File Manager Upload Section */}
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Unggah Berkas dari File Manager (PDF / Video / MP3 / PPT):</label>
-                <div
-                  onClick={handleTriggerTeacherFile}
-                  className="p-4 border-2 border-dashed border-emerald-300 rounded-2xl bg-emerald-50/40 hover:bg-emerald-50/80 transition-all text-center cursor-pointer space-y-2 group"
-                >
-                  <FolderOpen className="w-8 h-8 text-emerald-600 mx-auto group-hover:scale-105 transition-transform" />
-                  {uploadedDocName ? (
-                    <div>
-                      <p className="font-bold text-emerald-900 text-xs">📎 Berkas Terpilih: {uploadedDocName}</p>
-                      <p className="text-[10px] text-emerald-700 font-mono">Ukuran: {uploadedDocSize || '1.8 MB'} · Siap Dilampirkan</p>
-                    </div>
-                  ) : (
-                    <div>
-                      <p className="font-bold text-slate-700 text-xs">Klik untuk membuka File Manager HP / Komputer</p>
-                      <p className="text-[10px] text-slate-500">Mendukung PDF, DOCX, PPTX, MP4, MP3</p>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleTriggerTeacherFile();
-                    }}
-                    className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer"
+              {!editingMaterialId && (
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Unggah Berkas dari File Manager (PDF / Video / MP3 / PPT):</label>
+                  <div
+                    onClick={handleTriggerTeacherFile}
+                    className="p-4 border-2 border-dashed border-emerald-300 rounded-2xl bg-emerald-50/40 hover:bg-emerald-50/80 transition-all text-center cursor-pointer space-y-2 group"
                   >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    <span>{uploadedDocName ? 'Ganti Berkas Dokumen' : 'Pilih Berkas dari File Manager'}</span>
-                  </button>
+                    <FolderOpen className="w-8 h-8 text-emerald-600 mx-auto group-hover:scale-105 transition-transform" />
+                    {uploadedDocName ? (
+                      <div>
+                        <p className="font-bold text-emerald-900 text-xs">📎 Berkas Terpilih: {uploadedDocName}</p>
+                        <p className="text-[10px] text-emerald-700 font-mono">Ukuran: {uploadedDocSize || '1.8 MB'} · Siap Dilampirkan</p>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="font-bold text-slate-700 text-xs">Klik untuk membuka File Manager HP / Komputer</p>
+                        <p className="text-[10px] text-slate-500">Mendukung PDF, DOCX, PPTX, MP4, MP3</p>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTriggerTeacherFile();
+                      }}
+                      className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 hover:bg-slate-800 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>{uploadedDocName ? 'Ganti Berkas Dokumen' : 'Pilih Berkas dari File Manager'}</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <label className="font-bold text-slate-700 block mb-1">Judul Materi:</label>
@@ -1905,31 +2183,86 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     onChange={(e) => setMatStatus(e.target.value as any)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200"
                   >
-                    <option value="Diterbitkan">Diterbitkan (Langsung Aktif untuk Siswa)</option>
+                    <option value="Diterbitkan">Diterbitkan (Sesuai Jam Akses)</option>
                     <option value="Terjadwal">Terjadwal (Sesuai Jam Rilis)</option>
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Tanggal Rilis:</label>
-                  <input
-                    type="date"
-                    value={matDate}
-                    onChange={(e) => setMatDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
+              {/* Waktu Akses Siswa (Schedule Access Window) */}
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-amber-950 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Pengaturan Waktu Akses Siswa:</span>
+                  </span>
                 </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Waktu Tayang:</label>
-                  <input
-                    type="text"
-                    value={matTime}
-                    onChange={(e) => setMatTime(e.target.value)}
-                    placeholder="07:30 WIB"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
-                  />
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1 text-[11px]">Tanggal Akses:</label>
+                    <input
+                      type="date"
+                      value={matDate}
+                      onChange={(e) => setMatDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-amber-200 bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1 text-[11px]">Jam Mulai:</label>
+                    <input
+                      type="time"
+                      value={matAccessStart}
+                      onChange={(e) => setMatAccessStart(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-amber-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1 text-[11px]">Jam Selesai:</label>
+                    <input
+                      type="time"
+                      value={matAccessEnd}
+                      onChange={(e) => setMatAccessEnd(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-amber-200 bg-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const w = getActiveDemoWindow();
+                      setMatDate(w.date);
+                      setMatAccessStart(w.startTime);
+                      setMatAccessEnd(w.endTime);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold text-[10px] cursor-pointer"
+                  >
+                    ⚡ Buka Jam Sekarang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = getUpcomingDemoWindow();
+                      setMatDate(u.date);
+                      setMatAccessStart(u.startTime);
+                      setMatAccessEnd(u.endTime);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[10px] cursor-pointer"
+                  >
+                    🔒 Kunci (Jadwal Berikutnya)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatAccessStart('07:30');
+                      setMatAccessEnd('09:00');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px] cursor-pointer"
+                  >
+                    Sesi Pagi (07:30–09:00)
+                  </button>
                 </div>
               </div>
 
@@ -1948,15 +2281,149 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setNewMaterialModal(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-700 font-semibold rounded-xl"
+                  className="px-4 py-2 bg-slate-100 text-slate-700 font-semibold rounded-xl cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 text-white font-bold rounded-xl shadow-xs"
+                  className="px-5 py-2 bg-emerald-600 text-white font-bold rounded-xl shadow-xs cursor-pointer"
                 >
-                  Jadwalkan Materi
+                  {editingMaterialId ? 'Simpan Perubahan Jadwal' : 'Jadwalkan Materi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Buat Tugas Baru untuk Siswa */}
+      {newAssignmentModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">Penugasan Akademik Siswa</span>
+                <h3 className="text-base font-bold text-slate-900 font-serif">Buat Tugas Baru untuk Siswa</h3>
+              </div>
+              <button onClick={() => setNewAssignmentModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">✕</button>
+            </div>
+
+            <form onSubmit={handleCreateAssignment} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Judul Tugas:</label>
+                <input
+                  type="text"
+                  required
+                  value={asgTitle}
+                  onChange={(e) => setAsgTitle(e.target.value)}
+                  placeholder="Contoh: Merangkum Tata Cara Wudhu & Tayamum"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Mata Pelajaran:</label>
+                  <select
+                    value={asgSubject}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAsgSubject(val);
+                      const matched = subjects.find(s => s.name === val);
+                      if (matched) setAsgCategory(matched.category);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  >
+                    {subjects.map(sub => (
+                      <option key={sub.id} value={sub.name}>
+                        {sub.name} ({sub.category === 'kemenag' ? 'Kemenag' : 'Umum'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Target Kelas Siswa:</label>
+                  <select
+                    value={asgGrade}
+                    onChange={(e) => setAsgGrade(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                  >
+                    <option value={0}>Semua Kelas (Kelas 1–6)</option>
+                    <option value={1}>Kelas 1</option>
+                    <option value={2}>Kelas 2</option>
+                    <option value={3}>Kelas 3</option>
+                    <option value={4}>Kelas 4</option>
+                    <option value={5}>Kelas 5</option>
+                    <option value={6}>Kelas 6</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Batas Waktu:</label>
+                  <input
+                    type="date"
+                    required
+                    value={asgDueDate}
+                    onChange={(e) => setAsgDueDate(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Poin Maksimal:</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={100}
+                    value={asgPoints}
+                    onChange={(e) => setAsgPoints(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Format Jawab:</label>
+                  <select
+                    value={asgFormat}
+                    onChange={(e) => setAsgFormat(e.target.value as any)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200"
+                  >
+                    <option value="dokumen">Dokumen / Foto</option>
+                    <option value="teks">Teks Uraian</option>
+                    <option value="audio">Rekaman Suara</option>
+                    <option value="interaktif">Interaktif</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Instruksi & Soal Tugas:</label>
+                <textarea
+                  rows={4}
+                  required
+                  value={asgInstructions}
+                  onChange={(e) => setAsgInstructions(e.target.value)}
+                  placeholder="Tuliskan instruksi tugas yang jelas untuk dikerjakan oleh siswa..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 resize-none focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewAssignmentModal(false)}
+                  className="px-4 py-2 bg-slate-100 text-slate-700 font-semibold rounded-xl cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-blue-700 hover:bg-blue-800 text-white font-bold rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Kirim Tugas ke Siswa</span>
                 </button>
               </div>
             </form>
@@ -2111,11 +2578,23 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </div>
 
                 {(() => {
-                  const examQuestions = getShuffledQuestionsForStudent(
-                    selectedCbtDetail.studentNis,
-                    0,
-                    selectedCbtDetail.subjectId
-                  );
+                  const bankMap = new Map<string, CbtQuestionItem>();
+                  questionBank.forEach((item) => bankMap.set(item.id, item));
+                  const snapshotQuestions =
+                    selectedCbtDetail.questionIdsSnapshot && selectedCbtDetail.questionIdsSnapshot.length > 0
+                      ? selectedCbtDetail.questionIdsSnapshot
+                          .map((qid) => bankMap.get(qid))
+                          .filter((q): q is CbtQuestionItem => Boolean(q))
+                      : [];
+                  const examQuestions =
+                    snapshotQuestions.length > 0
+                      ? snapshotQuestions
+                      : getShuffledQuestionsForStudent(
+                          selectedCbtDetail.studentNis,
+                          0,
+                          selectedCbtDetail.subjectId,
+                          questionBank
+                        );
 
                   return (
                     <div className="space-y-3">

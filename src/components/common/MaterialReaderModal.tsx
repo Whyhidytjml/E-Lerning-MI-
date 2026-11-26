@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { LearningMaterial } from '../../types/lms';
 import { soundEngine } from '../../utils/audio';
+import { checkMaterialScheduleAccess } from '../../utils/materialAccess';
 import confetti from 'canvas-confetti';
 import {
   X,
@@ -27,7 +28,9 @@ import {
   User,
   GraduationCap,
   BookmarkCheck,
-  Maximize2
+  Maximize2,
+  Calendar,
+  Lock
 } from 'lucide-react';
 
 interface MaterialReaderModalProps {
@@ -37,6 +40,7 @@ interface MaterialReaderModalProps {
   onComplete?: (earnedStars: number, earnedPoints: number) => void;
   isCompleted?: boolean;
   studentGrade?: number;
+  enforceScheduleLock?: boolean;
 }
 
 export const MaterialReaderModal: React.FC<MaterialReaderModalProps> = ({
@@ -45,7 +49,8 @@ export const MaterialReaderModal: React.FC<MaterialReaderModalProps> = ({
   onClose,
   onComplete,
   isCompleted = false,
-  studentGrade
+  studentGrade,
+  enforceScheduleLock = false
 }) => {
   // Pagination for pages / slides (always declared unconditionally)
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -165,7 +170,7 @@ export const MaterialReaderModal: React.FC<MaterialReaderModalProps> = ({
   if (!isOpen || !material) return null;
 
   // Strict Class Protection Guard: If student's grade does not match material grade, block access
-  if (studentGrade && material.grade && material.grade !== studentGrade) {
+  if (studentGrade && material.grade && material.grade !== 0 && material.grade !== studentGrade) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in">
         <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-rose-200 text-center space-y-4">
@@ -192,6 +197,52 @@ export const MaterialReaderModal: React.FC<MaterialReaderModalProps> = ({
         </div>
       </div>
     );
+  }
+
+  // Schedule-Based Access Control Guard: Block student from opening material outside scheduled hours
+  if (enforceScheduleLock) {
+    const accessCheck = checkMaterialScheduleAccess(material);
+    if (!accessCheck.isAccessible) {
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-amber-200 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-xs">
+              <Lock className="w-8 h-8" />
+            </div>
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-widest text-amber-800 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200">
+                {accessCheck.badgeLabel}
+              </span>
+              <h3 className="text-lg font-bold font-serif text-slate-900 mt-2">
+                Akses Materi Mengikuti Jadwal Sekolah
+              </h3>
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                {accessCheck.reason}
+              </p>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 text-left text-xs space-y-1.5">
+              <div className="font-bold text-slate-800 line-clamp-1">{material.title}</div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 text-emerald-600" /> Tanggal Akses:</span>
+                <strong className="text-slate-900">{accessCheck.dateText}</strong>
+              </div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-emerald-600" /> Jam Pembelajaran:</span>
+                <strong className="text-emerald-800 font-mono">{accessCheck.scheduleWindowText}</strong>
+              </div>
+            </div>
+
+            <button
+              onClick={handleClose}
+              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl cursor-pointer transition-colors shadow-sm"
+            >
+              Mengerti & Kembali ke Dashboard
+            </button>
+          </div>
+        </div>
+      );
+    }
   }
 
   const totalPages = material.pages?.length || 1;

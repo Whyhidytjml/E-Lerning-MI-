@@ -10,13 +10,19 @@ export const getStoredMaterials = (): LearningMaterial[] => {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Enrich any stored material with interactive pages/slides from mockLearningMaterials if missing
+        // Enrich any stored material with interactive pages/slides and schedule window defaults if missing
         const enriched = parsed.map((m: LearningMaterial) => {
           const defaultMatch = mockLearningMaterials.find(d => d.id === m.id);
           if (defaultMatch) {
+            const hasExplicitAccessWindow = Boolean(m.accessStartTime && m.accessEndTime);
             return {
               ...defaultMatch,
               ...m,
+              scheduledDate: hasExplicitAccessWindow ? m.scheduledDate : defaultMatch.scheduledDate,
+              scheduledTime: hasExplicitAccessWindow ? m.scheduledTime : defaultMatch.scheduledTime,
+              accessStartTime: m.accessStartTime || defaultMatch.accessStartTime,
+              accessEndTime: m.accessEndTime || defaultMatch.accessEndTime,
+              accessMode: m.accessMode || defaultMatch.accessMode || 'terjadwal',
               pages: (m.pages && m.pages.length > 0) ? m.pages : defaultMatch.pages,
               slides: (m.slides && m.slides.length > 0) ? m.slides : defaultMatch.slides,
               keyTakeaways: m.keyTakeaways || defaultMatch.keyTakeaways,

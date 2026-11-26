@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Subject, SubjectCategory, LearningMaterial } from '../types/lms';
 import { getStoredMaterials, MATERIALS_UPDATED_EVENT } from '../utils/materialsStorage';
 import { getStoredSubjects, SUBJECTS_UPDATED_EVENT } from '../utils/subjectsStorage';
+import { checkMaterialScheduleAccess } from '../utils/materialAccess';
 import { MaterialReaderModal } from './common/MaterialReaderModal';
 import { 
   BookOpen, 
@@ -27,7 +28,8 @@ import {
   FileCheck2,
   FolderOpen,
   Calendar,
-  Layers
+  Layers,
+  Lock
 } from 'lucide-react';
 import { soundEngine } from '../utils/audio';
 import confetti from 'canvas-confetti';
@@ -55,6 +57,13 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
   // Synchronized materials directly from teacher's uploads
   const [materials, setMaterials] = useState<LearningMaterial[]>(() => getStoredMaterials());
   const [selectedModule, setSelectedModule] = useState<LearningMaterial | null>(null);
+  const [nowTime, setNowTime] = useState<Date>(() => new Date());
+
+  // Tick every 30s so schedule-based locks update in real-time
+  useEffect(() => {
+    const timer = setInterval(() => setNowTime(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Keep gradeFilter strictly locked if isStudent is true
   useEffect(() => {
@@ -71,18 +80,21 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
       setSubjects(getStoredSubjects());
     };
 
-    window.addEventListener('storage', (e) => {
-      if (e.key === 'madrasahku_materials') {
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (e.key === 'madrasahku_materials' || e.key === 'madrasahku_learning_materials') {
         setMaterials(getStoredMaterials());
       }
       if (e.key === 'madrasahku_subjects') {
         setSubjects(getStoredSubjects());
       }
-    });
+    };
+
+    window.addEventListener('storage', handleStorageEvent);
     window.addEventListener(MATERIALS_UPDATED_EVENT, handleMaterialsSync);
     window.addEventListener(SUBJECTS_UPDATED_EVENT, handleSubjectsSync);
 
     return () => {
+      window.removeEventListener('storage', handleStorageEvent);
       window.removeEventListener(MATERIALS_UPDATED_EVENT, handleMaterialsSync);
       window.removeEventListener(SUBJECTS_UPDATED_EVENT, handleSubjectsSync);
     };
@@ -117,7 +129,7 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
   const effectiveGrade = isStudent && studentGrade ? studentGrade : gradeFilter;
   const filteredTeacherMaterials = materials.filter(m => {
     const matchesCat = activeCategory === 'semua' || m.category === activeCategory;
-    const matchesGrade = effectiveGrade === 'semua' ? true : m.grade === effectiveGrade;
+    const matchesGrade = effectiveGrade === 'semua' ? true : (m.grade === effectiveGrade || m.grade === 0);
     return matchesCat && matchesGrade;
   });
 
@@ -228,13 +240,21 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredTeacherMaterials.map((mat) => (
+            {filteredTeacherMaterials.map((mat) => {
+              const access = checkMaterialScheduleAccess(mat, nowTime);
+              const isLockedForStudent = isStudent && !access.isAccessible;
+
+              return (
               <div
                 key={mat.id}
-                className="bg-white rounded-2xl border border-slate-200 hover:border-emerald-400 p-5 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group"
+                className={`rounded-2xl border p-5 shadow-2xs transition-all flex flex-col justify-between group ${
+                  isLockedForStudent
+                    ? 'bg-slate-50/90 border-amber-200/80 opacity-90'
+                    : 'bg-white border-slate-200 hover:border-emerald-400 hover:shadow-md'
+                }`}
               >
                 <div>
-                  <div className="flex items-center justify-between text-xs mb-2.5">
+                  <div className="flex items-center justify-between text-xs mb-2.5 gap-2">
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                       mat.category === 'kemenag' 
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
@@ -242,13 +262,26 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
                     }`}>
                       {mat.subjectName}
                     </span>
-                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md flex items-center gap-1">
+                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0">
                       {mat.format === 'Video' && <Film className="w-3 h-3 text-rose-500" />}
                       {mat.format === 'Dokumen PDF' && <FileText className="w-3 h-3 text-red-500" />}
                       {mat.format === 'Audio MP3' && <Music className="w-3 h-3 text-emerald-500" />}
                       <span>{mat.format}</span>
                     </span>
                   </div>
+
+                  {isStudent && (
+                    <div className={`mb-2 px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1.5 border ${
+                      access.isAccessible
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : access.status === 'upcoming'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-slate-200/70 text-slate-700 border-slate-300'
+                    }`}>
+                      {access.isAccessible ? <Clock className="w-3 h-3 text-emerald-600 shrink-0" /> : <Lock className="w-3 h-3 shrink-0" />}
+                      <span className="truncate">{access.badgeLabel}</span>
+                    </div>
+                  )}
 
                   <h3 className="font-bold text-slate-900 text-base mb-1.5 group-hover:text-emerald-700 transition-colors line-clamp-1">
                     {mat.title}
@@ -263,10 +296,8 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
                       <span className="font-bold text-slate-800">{mat.teacherName}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Sasaran:</span>
-                      <span className="font-semibold text-emerald-700">
-                        {mat.grade === 0 ? 'Semua Kelas (1–6)' : `Kelas ${mat.grade}`}
-                      </span>
+                      <span className="text-slate-400">Jadwal Akses:</span>
+                      <span className="font-semibold text-slate-700">{mat.scheduledDate} · {access.scheduleWindowText}</span>
                     </div>
                   </div>
                 </div>
@@ -277,14 +308,19 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
                       soundEngine.playClick();
                       setSelectedModule(mat);
                     }}
-                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                    className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs ${
+                      isLockedForStudent
+                        ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
                   >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Buka & Pelajari Modul</span>
+                    {isLockedForStudent ? <Lock className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{isLockedForStudent ? `Terkunci (${access.startTime}–${access.endTime})` : 'Buka & Pelajari Modul'}</span>
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -459,16 +495,16 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
               <div className="flex items-center justify-between mb-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-800">
                   {isStudent && studentGrade
-                    ? `Modul & Materi Kelas ${studentGrade} (${materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && m.grade === studentGrade).length})`
-                    : `Modul & Materi Unggahan Guru (${materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (gradeFilter === 'semua' || m.grade === gradeFilter)).length})`
+                    ? `Modul & Materi Kelas ${studentGrade} (${materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (m.grade === studentGrade || m.grade === 0)).length})`
+                    : `Modul & Materi Unggahan Guru (${materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (gradeFilter === 'semua' || m.grade === gradeFilter || m.grade === 0)).length})`
                   }
                 </h4>
                 <span className="text-[11px] text-slate-400">
-                  {isStudent && studentGrade ? `🔒 Terkunci Kelas ${studentGrade}` : 'Tersinkronisasi Langsung'}
+                  {isStudent && studentGrade ? `🔒 Terkunci Kelas ${studentGrade} & Jadwal` : 'Tersinkronisasi Langsung'}
                 </span>
               </div>
 
-              {materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (isStudent && studentGrade ? m.grade === studentGrade : (gradeFilter === 'semua' || m.grade === gradeFilter))).length === 0 ? (
+              {materials.filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (isStudent && studentGrade ? (m.grade === studentGrade || m.grade === 0) : (gradeFilter === 'semua' || m.grade === gradeFilter || m.grade === 0))).length === 0 ? (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
                   {isStudent && studentGrade
                     ? `Belum ada modul resmi khusus untuk Kelas ${studentGrade} pada mata pelajaran ini.`
@@ -477,39 +513,51 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
               ) : (
                 <div className="space-y-2.5">
                   {materials
-                    .filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (isStudent && studentGrade ? m.grade === studentGrade : (gradeFilter === 'semua' || m.grade === gradeFilter)))
-                    .map((mat) => (
+                    .filter(m => (m.subjectName === selectedSubject.name || m.subjectId === selectedSubject.id) && (isStudent && studentGrade ? (m.grade === studentGrade || m.grade === 0) : (gradeFilter === 'semua' || m.grade === gradeFilter || m.grade === 0)))
+                    .map((mat) => {
+                      const access = checkMaterialScheduleAccess(mat, nowTime);
+                      const isLocked = isStudent && !access.isAccessible;
+                      return (
                       <div
                         key={mat.id}
-                        className="flex items-center justify-between p-3.5 rounded-2xl border border-emerald-100 bg-emerald-50/40 hover:bg-emerald-50 transition-colors"
+                        className={`flex items-center justify-between p-3.5 rounded-2xl border transition-colors gap-3 ${
+                          isLocked
+                            ? 'border-amber-200 bg-amber-50/40'
+                            : 'border-emerald-100 bg-emerald-50/40 hover:bg-emerald-50'
+                        }`}
                       >
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs font-bold">
-                            {mat.format === 'Video' ? <Film className="w-4 h-4" /> : mat.format === 'Audio MP3' ? <Music className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-xl text-white flex items-center justify-center text-xs font-bold shrink-0 ${isLocked ? 'bg-amber-600' : 'bg-emerald-600'}`}>
+                            {isLocked ? <Lock className="w-4 h-4" /> : mat.format === 'Video' ? <Film className="w-4 h-4" /> : mat.format === 'Audio MP3' ? <Music className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
                           </div>
-                          <div>
-                            <div className="text-sm font-bold text-slate-900">
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 truncate">
                               {mat.title}
                             </div>
-                            <div className="text-xs text-slate-500 flex items-center gap-2">
+                            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
                               <span>{mat.format}</span>
                               <span>·</span>
-                              <span>{mat.teacherName}</span>
+                              <span>{mat.scheduledDate} ({access.scheduleWindowText})</span>
                             </div>
                           </div>
                         </div>
                         <button 
                           onClick={() => {
-                            soundEngine.playSuccess();
+                            soundEngine.playClick();
                             setSelectedModule(mat);
                           }}
-                          className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 ${
+                            isLocked
+                              ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          }`}
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Pelajari</span>
+                          {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          <span>{isLocked ? 'Terkunci' : 'Pelajari'}</span>
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                 </div>
               )}
             </div>
@@ -596,6 +644,7 @@ export const SubjectCurriculumView: React.FC<SubjectCurriculumViewProps> = ({
           material={selectedModule}
           isOpen={Boolean(selectedModule)}
           studentGrade={studentGrade}
+          enforceScheduleLock={isStudent}
           onClose={() => setSelectedModule(null)}
           onComplete={() => {
             setSelectedModule(null);

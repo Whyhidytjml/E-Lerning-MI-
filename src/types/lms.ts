@@ -1,4 +1,4 @@
-export type Role = 'siswa_rendah' | 'siswa_tinggi' | 'guru' | 'orang_tua' | 'admin';
+export type Role = 'siswa' | 'guru' | 'orang_tua' | 'admin';
 
 export type SubjectCategory = 'kemenag' | 'umum';
 
@@ -129,14 +129,18 @@ export interface Assignment {
   subjectId: string;
   subjectName: string;
   category: SubjectCategory;
-  grade: number;
+  grade: number; // 0 = Semua Kelas (1-6), 1-6 = Kelas spesifik
   dueDate: string;
   points: number;
   instructions: string;
   submissionFormat: 'teks' | 'audio' | 'dokumen' | 'interaktif';
   status: 'belum_selesai' | 'sudah_dikumpulkan' | 'dinilai';
+  createdByTeacher?: string;
+  createdAt?: string;
   studentSubmission?: {
     submittedAt: string;
+    studentName?: string;
+    studentClass?: string;
     textResponse?: string;
     fileName?: string;
     audioRecorded?: boolean;
@@ -249,6 +253,7 @@ export interface CbtExamResult {
   studentName: string;
   studentGrade: number;
   className: string;
+  packageId?: string;
   subjectId: string;
   subjectName: string;
   category: SubjectCategory;
@@ -265,6 +270,24 @@ export interface CbtExamResult {
   isPassed: boolean;
   teacherNote?: string;
   answersSnapshot?: Record<number, number>;
+  questionIdsSnapshot?: string[];
+}
+
+export interface CbtExamPackage {
+  id: string;
+  title: string;
+  subjectKey: string; // 'fikih' | 'qurdis' | ... | 'all'
+  subjectName: string;
+  category: SubjectCategory;
+  grade: number; // 0 = Semua Kelas (1-6), 1-6 = Kelas tertentu
+  durationMinutes: number;
+  questionIds: string[];
+  shuffleQuestions: boolean;
+  shuffleOptions?: boolean;
+  isActive: boolean;
+  teacherName: string;
+  description: string;
+  updatedAt: string;
 }
 
 export interface MaterialPage {
@@ -298,6 +321,9 @@ export interface LearningMaterial {
   format: 'Video' | 'Dokumen PDF' | 'Audio MP3' | 'Slide Interaktif';
   scheduledDate: string;
   scheduledTime: string;
+  accessStartTime?: string; // "HH:mm" e.g. "07:30"
+  accessEndTime?: string;   // "HH:mm" e.g. "09:30"
+  accessMode?: 'terjadwal' | 'selalu_terbuka';
   status: 'Diterbitkan' | 'Terjadwal' | 'Draf';
   mediaUrl?: string;
   description: string;

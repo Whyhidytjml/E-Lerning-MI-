@@ -8,8 +8,7 @@ import { Role, Student, UserAccount, LiaisonMessage } from './types/lms';
 import { mockStudents, mockUserAccounts, mockLiaisonMessages } from './data/mockData';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/auth/LoginScreen';
-import { LowGradeDashboard } from './components/lowgrade/LowGradeDashboard';
-import { HighGradeDashboard } from './components/highgrade/HighGradeDashboard';
+import { StudentDashboard } from './components/student/StudentDashboard';
 import { TeacherDashboard } from './components/teacher/TeacherDashboard';
 import { ParentDashboard } from './components/parent/ParentDashboard';
 import { AdminDashboard } from './components/admin/AdminDashboard';
@@ -27,7 +26,14 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
     try {
       const saved = localStorage.getItem('madrasahku_current_user');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        // Normalize legacy split student roles into unified 'siswa'
+        if (parsed && (parsed.role === 'siswa_rendah' || parsed.role === 'siswa_tinggi')) {
+          parsed.role = 'siswa';
+        }
+        return parsed;
+      }
     } catch (e) {}
     return null;
   });
@@ -53,17 +59,28 @@ export default function App() {
     });
   };
 
-  // Student state for lower grade (Ahmad)
-  const [lowGradeStudent, setLowGradeStudent] = useState<Student>(mockStudents[0]);
-  // Student state for higher grade (Fatimah)
-  const [highGradeStudent, setHighGradeStudent] = useState<Student>(mockStudents[1]);
+  // Unified student state across all grades
+  const [studentsState, setStudentsState] = useState<Student[]>(mockStudents);
+
+  const activeStudent: Student = React.useMemo(() => {
+    if (!currentUser || currentUser.role !== 'siswa') return studentsState[0];
+    const cleanId = (currentUser.identifier || '').toLowerCase();
+    const matched = studentsState.find(
+      s =>
+        cleanId.includes(s.nis.toLowerCase()) ||
+        s.name.toLowerCase() === currentUser.name.toLowerCase()
+    );
+    return matched || studentsState[0];
+  }, [currentUser, studentsState]);
 
   const handleUpdateStudentStats = (addedStars: number, addedPoints: number) => {
-    setLowGradeStudent(prev => ({
-      ...prev,
-      stars: prev.stars + addedStars,
-      points: prev.points + addedPoints
-    }));
+    setStudentsState(prev =>
+      prev.map(s =>
+        s.id === activeStudent.id
+          ? { ...s, stars: s.stars + addedStars, points: s.points + addedPoints }
+          : s
+      )
+    );
   };
 
   const handleToggleAudio = () => {
@@ -141,42 +158,35 @@ export default function App() {
       {/* Main View Area strictly routed by logged-in role & tab */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8">
         
-        {/* ======================= ROLE 1 & 2: SISWA ======================= */}
-        {(currentRole === 'siswa_rendah' || currentRole === 'siswa_tinggi') && (
+        {/* ======================= ROLE 1: SISWA (UNIFIED) ======================= */}
+        {currentRole === 'siswa' && (
           <>
             {activeTab === 'beranda' && (
-              currentRole === 'siswa_rendah' ? (
-                <LowGradeDashboard
-                  student={lowGradeStudent}
-                  onNavigateTab={(tab) => setActiveTab(tab)}
-                  onUpdateStats={handleUpdateStudentStats}
-                />
-              ) : (
-                <HighGradeDashboard
-                  student={highGradeStudent}
-                  onNavigateTab={(tab) => setActiveTab(tab)}
-                />
-              )
+              <StudentDashboard
+                student={activeStudent}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onUpdateStats={handleUpdateStudentStats}
+              />
             )}
 
             {activeTab === 'kurikulum' && (
-              <SubjectCurriculumView 
-                studentGrade={currentRole === 'siswa_tinggi' ? highGradeStudent.grade : lowGradeStudent.grade}
-                studentName={currentRole === 'siswa_tinggi' ? highGradeStudent.name : lowGradeStudent.name}
+              <SubjectCurriculumView
+                studentGrade={activeStudent.grade}
+                studentName={activeStudent.name}
                 isStudent={true}
               />
             )}
 
             {activeTab === 'tahfiz' && (
               <TahfizModule
-                currentStudentName={currentRole === 'siswa_tinggi' ? highGradeStudent.name : lowGradeStudent.name}
-                currentStudentGrade={currentRole === 'siswa_tinggi' ? highGradeStudent.gradeLabel : lowGradeStudent.gradeLabel}
+                currentStudentName={activeStudent.name}
+                currentStudentGrade={activeStudent.gradeLabel}
               />
             )}
 
             {activeTab === 'mutabaah' && (
               <MutabaahModule
-                studentName={currentRole === 'siswa_tinggi' ? highGradeStudent.nickname : lowGradeStudent.nickname}
+                studentName={activeStudent.nickname}
               />
             )}
           </>
@@ -214,6 +224,7 @@ export default function App() {
               activeTab === 'rekap_readonly' ? 'rekap_readonly' :
               activeTab === 'penghubung' ? 'penghubung' : 'beranda'
             }
+            currentUser={currentUser}
             onNavigateTab={(tab) => setActiveTab(tab)}
             messages={liaisonMessages}
             onSendMessage={handleSendLiaisonMessage}

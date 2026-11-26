@@ -1,14 +1,14 @@
-import React, { useState } from 'react';
-import { Student, LiaisonMessage, Assignment, ExamSchedule } from '../../types/lms';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Student, LiaisonMessage, Assignment, ExamSchedule, UserAccount } from '../../types/lms';
 import { 
   mockStudents, 
   mockLiaisonMessages, 
   mockTahfizSubmissions, 
-  mockAssignments, 
   mockExamSchedules, 
   mockRDMGrades,
   mockAnnouncements 
 } from '../../data/mockData';
+import { getStoredAssignments, ASSIGNMENTS_UPDATED_EVENT } from '../../utils/assignmentsStorage';
 import { soundEngine } from '../../utils/audio';
 import confetti from 'canvas-confetti';
 import { 
@@ -37,6 +37,7 @@ import {
 
 interface ParentDashboardProps {
   initialTab?: 'beranda' | 'status_tugas' | 'rekap_readonly' | 'penghubung';
+  currentUser?: UserAccount;
   onNavigateTab?: (tab: string) => void;
   messages?: LiaisonMessage[];
   onSendMessage?: (msg: LiaisonMessage) => void;
@@ -44,12 +45,38 @@ interface ParentDashboardProps {
 
 export const ParentDashboard: React.FC<ParentDashboardProps> = ({ 
   initialTab = 'beranda',
+  currentUser,
   onNavigateTab,
   messages: externalMessages,
   onSendMessage: externalOnSendMessage
 }) => {
   const [activeTab, setActiveTab] = useState<'beranda' | 'status_tugas' | 'rekap_readonly' | 'penghubung'>(initialTab);
-  const currentStudent = mockStudents[0]; // Strictly Ahmad Fauzi Mubarak (Anak Kandung Bunda Aisyah)
+
+  // Dynamically resolve students paired to the logged-in parent account
+  const pairedStudents = useMemo(() => {
+    if (currentUser?.pairedStudentIds && currentUser.pairedStudentIds.length > 0) {
+      const matched = mockStudents.filter((s) => currentUser.pairedStudentIds!.includes(s.id));
+      if (matched.length > 0) return matched;
+    }
+    return [mockStudents[0]];
+  }, [currentUser]);
+
+  const [selectedChildId, setSelectedChildId] = useState<string>(pairedStudents[0]?.id || 'std_01');
+
+  useEffect(() => {
+    if (pairedStudents.length > 0 && !pairedStudents.some((s) => s.id === selectedChildId)) {
+      setSelectedChildId(pairedStudents[0].id);
+    }
+  }, [pairedStudents, selectedChildId]);
+
+  const currentStudent = useMemo(
+    () => pairedStudents.find((s) => s.id === selectedChildId) || pairedStudents[0],
+    [pairedStudents, selectedChildId]
+  );
+
+  const activeParentName = currentUser?.name || currentStudent.parentName;
+  const homeroomTeacherName = currentStudent.grade === 5 ? 'Ustadzah Fatimah Nur, M.Pd' : 'Ustadz Ridwan, S.Pd.I';
+
   const [taskFilter, setTaskFilter] = useState<'semua' | 'pending' | 'done'>('semua');
   const [internalMessages, setInternalMessages] = useState<LiaisonMessage[]>(externalMessages || mockLiaisonMessages);
   const [newMessageText, setNewMessageText] = useState('');
@@ -81,12 +108,25 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
     }
   }, [internalMessages, activeTab]);
 
+  const [allAssignments, setAllAssignments] = useState<Assignment[]>(() => getStoredAssignments());
+
+  React.useEffect(() => {
+    const syncAssignments = () => setAllAssignments(getStoredAssignments());
+    window.addEventListener(ASSIGNMENTS_UPDATED_EVENT, syncAssignments);
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'madrasahku_assignments') syncAssignments();
+    });
+    return () => {
+      window.removeEventListener(ASSIGNMENTS_UPDATED_EVENT, syncAssignments);
+    };
+  }, []);
+
   const currentTahfiz = mockTahfizSubmissions.find(t => t.studentId === currentStudent.id) || mockTahfizSubmissions[0];
   const studentGrades = mockRDMGrades.filter(g => g.studentNis === currentStudent.nis);
   const studentExams = mockExamSchedules.filter(e => e.grade === currentStudent.grade);
 
-  // Filter assignments for current student
-  const studentAssignments = mockAssignments.filter(a => a.grade === currentStudent.grade);
+  // Filter assignments for current student (class-specific or grade 0 for all classes)
+  const studentAssignments = allAssignments.filter(a => a.grade === currentStudent.grade || a.grade === 0);
   const filteredAssignments = studentAssignments.filter(a => {
     if (taskFilter === 'pending') return a.status === 'belum_selesai';
     if (taskFilter === 'done') return a.status === 'sudah_dikumpulkan' || a.status === 'dinilai';
@@ -103,7 +143,7 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
       id: `msg_${Date.now()}`,
       studentId: currentStudent.id,
       senderRole: 'orang_tua',
-      senderName: 'Bunda Aisyah (Wali Siswa)',
+      senderName: `${activeParentName} (Wali ${currentStudent.nickname})`,
       timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
       tag: selectedTag,
       content: newMessageText.trim(),
@@ -115,10 +155,8 @@ export const ParentDashboard: React.FC<ParentDashboardProps> = ({
     if (externalOnSendMessage) {
       externalOnSendMessage(newMsg);
     }
-    const sentText = newMessageText;
-    const sentTag = selectedTag;
     setNewMessageText('');
-    setSendSuccessToast('Pesan berhasil terkirim ke Buku Penghubung Wali Kelas (Ustadz Ridwan, S.Pd.I)!');
+    setSendSuccessToast(`Pesan berhasil terkirim ke Buku Penghubung Wali Kelas (${homeroomTeacherName})!`);
     setTimeout(() => setSendSuccessToast(null), 4000);
   };
 
@@ -138,7 +176,7 @@ Kepada Ananda: ${currentStudent.name} (${currentStudent.gradeLabel})
 ⏳ *Batas Pengumpulan (Deadline):* ${asg.dueDate}
 📝 *Instruksi:* ${asg.instructions}
 
-_Pesan dari Bunda: Ayo ananda shalih diselesaikan tugasnya sebelum tenggat waktu ya, barakallahu fiik._`;
+_Pesan dari ${activeParentName}: Ayo ananda shalih diselesaikan tugasnya sebelum tenggat waktu ya, barakallahu fiik._`;
   };
 
   const handleOpenTaskAlertWA = (asg: Assignment) => {
@@ -178,14 +216,36 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
               <span>Hak Akses Orang Tua / Wali Santri</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight font-serif text-white">
-              Parent Dashboard: Bunda Aisyah
+              Parent Dashboard: {activeParentName}
             </h1>
             <p className="text-xs sm:text-sm text-rose-100/80 mt-1 max-w-xl">
               Portal pendampingan ananda terhubung langsung ke sistem madrasah, rekap nilai read-only, pemantauan tugas, dan komunikasi wali kelas.
             </p>
+            {pairedStudents.length > 1 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-rose-200">Pilih Ananda:</span>
+                {pairedStudents.map((child) => (
+                  <button
+                    key={child.id}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setSelectedChildId(child.id);
+                    }}
+                    className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all border ${
+                      currentStudent.id === child.id
+                        ? 'bg-white text-rose-950 border-white shadow-xs'
+                        : 'bg-white/10 text-rose-100 border-white/20 hover:bg-white/20'
+                    }`}
+                  >
+                    {child.avatar} {child.nickname} (Kls {child.grade})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Locked Single Child Profile (Strictly Own Child Ahmad Fauzi Mubarak) */}
+          {/* Connected Child Profile */}
           <div className="bg-white/10 backdrop-blur-md p-3 rounded-2xl border border-white/20 flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-white/20 flex items-center justify-center text-2xl border border-white/30 shrink-0">
               {currentStudent.avatar}
@@ -487,7 +547,14 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
                 Rekapitulasi Nilai Akademik & Rapor Kemenag ({currentStudent.name})
               </h3>
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-                Rata-rata: 93.8 (Predikat A)
+                Rata-rata:{' '}
+                {studentGrades.length > 0
+                  ? (
+                      studentGrades.reduce((acc, curr) => acc + curr.nilaiAkhir, 0) /
+                      studentGrades.length
+                    ).toFixed(1)
+                  : '92.0'}{' '}
+                (Predikat A)
               </span>
             </div>
 
@@ -583,7 +650,7 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
                 </h3>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Komunikasi langsung dua arah dengan Ustadz Ridwan, S.Pd.I untuk konsultasi santri.
+                Komunikasi langsung dua arah dengan {homeroomTeacherName} untuk konsultasi santri {currentStudent.name}.
               </p>
             </div>
 
@@ -601,13 +668,13 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs text-slate-400 font-medium">Templat Cepat:</span>
             <button
-              onClick={() => handleQuickTemplate("Assalamu'alaikum Ustadz, mohon izin ananda Ahmad hari ini izin kontrol gigi pukul 09.30 WIB ya.", "Izin / Sakit")}
+              onClick={() => handleQuickTemplate(`Assalamu'alaikum ${homeroomTeacherName}, mohon izin ananda ${currentStudent.nickname} hari ini izin kontrol kesehatan pukul 09.30 WIB ya.`, "Izin / Sakit")}
               className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
             >
               + Izin Dokter/Sakit
             </button>
             <button
-              onClick={() => handleQuickTemplate("Assalamu'alaikum Ustadz, apakah surat Al-Kautsar sudah boleh dilanjutkan ke surat An-Nasr?", "Hafalan")}
+              onClick={() => handleQuickTemplate(`Assalamu'alaikum ${homeroomTeacherName}, bagaimana perkembangan hafalan ${currentStudent.currentSurah} ananda ${currentStudent.nickname} pekan ini?`, "Hafalan")}
               className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
             >
               + Tanya Hafalan
@@ -678,7 +745,7 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
                 <button
                   onClick={() => {
                     soundEngine.playSuccess();
-                    const text = `*PESAN BUKU PENGHUBUNG MADRASAH*\nDari: Bunda Aisyah (Wali Ahmad Fauzi Mubarak)\nTopik: [${selectedTag}]\n\n${newMessageText}`;
+                    const text = `*PESAN BUKU PENGHUBUNG MADRASAH*\nDari: ${activeParentName} (Wali ${currentStudent.name})\nTopik: [${selectedTag}]\n\n${newMessageText}`;
                     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
                   }}
                   className="text-emerald-700 hover:text-emerald-800 font-bold flex items-center gap-1 cursor-pointer hover:underline text-[11px]"
@@ -700,7 +767,7 @@ _Catatan Ustadz: Ananda sangat tertib dan disiplin dalam murajaah hafalan hari i
                     handleSendMessage(); 
                   }
                 }}
-                placeholder="Tuliskan pesan atau izin untuk Ustadz Ridwan (Wali Kelas)..."
+                placeholder={`Tuliskan pesan atau izin untuk ${homeroomTeacherName} (Wali Kelas ${currentStudent.grade})...`}
                 className="flex-1 px-4 py-2.5 rounded-2xl border border-slate-200 text-xs sm:text-sm focus:outline-hidden focus:ring-2 focus:ring-rose-500 bg-white shadow-inner"
               />
               <button

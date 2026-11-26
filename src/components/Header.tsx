@@ -34,10 +34,8 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const getRoleLabel = (role: Role) => {
     switch (role) {
-      case 'siswa_rendah':
-        return 'Siswa Rendah (Kls 1–3)';
-      case 'siswa_tinggi':
-        return 'Siswa Tinggi (Kls 4–6)';
+      case 'siswa':
+        return 'Siswa / Santri';
       case 'guru':
         return 'Ustadz / Guru';
       case 'orang_tua':
@@ -49,9 +47,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const getRoleBadgeStyle = (role: Role) => {
     switch (role) {
-      case 'siswa_rendah':
-        return 'bg-amber-100 text-amber-900 border-amber-300';
-      case 'siswa_tinggi':
+      case 'siswa':
         return 'bg-emerald-100 text-emerald-900 border-emerald-300';
       case 'guru':
         return 'bg-blue-100 text-blue-900 border-blue-300';
@@ -64,7 +60,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Strict Navigation Links based on Active Role
   const renderNavLinks = () => {
-    if (currentRole === 'siswa_rendah' || currentRole === 'siswa_tinggi') {
+    if (currentRole === 'siswa') {
       return (
         <>
           <button
@@ -136,7 +132,7 @@ export const Header: React.FC<HeaderProps> = ({
               activeTab === 'cbt_results' ? 'text-blue-800 font-bold border-b-2 border-blue-600' : ''
             }`}
           >
-            Hasil Simulasi CBT
+            Menu CBT & Hasil
           </button>
           <button
             onClick={() => { soundEngine.playClick(); onTabChange('bank_soal'); }}
@@ -144,7 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
               activeTab === 'bank_soal' ? 'text-blue-800 font-bold border-b-2 border-blue-600' : ''
             }`}
           >
-            Bank Soal & Rapor
+            Bank Soal
           </button>
           <button
             onClick={() => { soundEngine.playClick(); onTabChange('penghubung'); }}
@@ -285,8 +281,7 @@ export const Header: React.FC<HeaderProps> = ({
                 currentRole
               )}`}
             >
-              {currentRole === 'siswa_rendah' && <Sparkles className="w-3.5 h-3.5 text-amber-600" />}
-              {currentRole === 'siswa_tinggi' && <GraduationCap className="w-3.5 h-3.5 text-emerald-600" />}
+              {currentRole === 'siswa' && <GraduationCap className="w-3.5 h-3.5 text-emerald-600" />}
               {currentRole === 'guru' && <UserCheck className="w-3.5 h-3.5 text-blue-600" />}
               {currentRole === 'orang_tua' && <HeartHandshake className="w-3.5 h-3.5 text-rose-600" />}
               {currentRole === 'admin' && <Building2 className="w-3.5 h-3.5 text-slate-200" />}

@@ -34,7 +34,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   currentUserId
 }) => {
   const [activeTab, setActiveTab] = useState<'quick' | 'form'>('quick');
-  const [selectedRole, setSelectedRole] = useState<Role>('siswa_rendah');
+  const [selectedRole, setSelectedRole] = useState<Role>('siswa');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -198,8 +198,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {[
-                  { r: 'siswa_rendah', label: 'Siswa Rendah' },
-                  { r: 'siswa_tinggi', label: 'Siswa Tinggi' },
+                  { r: 'siswa', label: 'Siswa / Santri' },
                   { r: 'guru', label: 'Ustadz / Guru' },
                   { r: 'orang_tua', label: 'Orang Tua' },
                   { r: 'admin', label: 'Administrator' }

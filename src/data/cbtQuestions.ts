@@ -1,9 +1,13 @@
 export interface CbtQuestionItem {
   id: string;
   number?: number;
-  subjectKey: 'fikih' | 'qurdis' | 'aqidah' | 'arab' | 'ski' | 'matematika' | 'ipas' | 'indo' | 'pancasila' | 'sbdp';
+  subjectKey: string;
   subject: string;
   category: 'kemenag' | 'umum';
+  grade?: number; // 0 = Semua Kelas (1-6), 1-6 = Kelas spesifik
+  difficulty?: 'Mudah' | 'Sedang' | 'Sulit';
+  createdBy?: string;
+  updatedAt?: string;
   q: string;
   arabicPrompt?: string;
   options: string[];
@@ -1377,6 +1381,111 @@ export const masterCbtQuestions: CbtQuestionItem[] = [
   }
 ];
 
+export function getDefaultQuestionGrade(id: string, index: number): number {
+  const numMatch = id.match(/_(\d+)$/);
+  const itemNum = numMatch ? parseInt(numMatch[1], 10) : (index % 8) + 1;
+  // Distribute across Classes 1-6 cleanly so every grade filter has questions
+  const gradeMap: Record<number, number> = {
+    1: 2,
+    2: 2,
+    3: 5,
+    4: 5,
+    5: 1,
+    6: 3,
+    7: 4,
+    8: 6
+  };
+  return gradeMap[itemNum] || ((index % 6) + 1);
+}
+
+export function getDefaultQuestionDifficulty(index: number): 'Mudah' | 'Sedang' | 'Sulit' {
+  const mod = index % 3;
+  if (mod === 0) return 'Mudah';
+  if (mod === 1) return 'Sedang';
+  return 'Sulit';
+}
+
+export const enrichedMasterCbtQuestions: CbtQuestionItem[] = masterCbtQuestions.map((q, idx) => ({
+  ...q,
+  grade: q.grade !== undefined ? q.grade : getDefaultQuestionGrade(q.id, idx),
+  difficulty: q.difficulty || getDefaultQuestionDifficulty(idx),
+  createdBy: q.createdBy || 'Tim Kurikulum MI Darul Ulum'
+}));
+
+/**
+ * Deterministically shuffles an arbitrary pool of questions (e.g. from a teacher's CBT Package)
+ * for a specific student identifier so each student gets a unique question sequence.
+ * Optionally shuffles answer options (A-D) while preserving the accurate `correct` index.
+ */
+export function shuffleQuestionsDeterministically(
+  questions: CbtQuestionItem[],
+  studentNisOrId: string,
+  saltKey: string = 'cbt',
+  shouldShuffleQuestions: boolean = true,
+  shouldShuffleOptions: boolean = false
+): CbtQuestionItem[] {
+  const cleanList = questions.filter(Boolean).map((item) => ({
+    ...item,
+    options: [...item.options]
+  }));
+
+  if (!shouldShuffleQuestions && !shouldShuffleOptions) {
+    return cleanList.map((item, idx) => ({
+      ...item,
+      number: idx + 1
+    }));
+  }
+
+  let seedHash = 0;
+  const str = `${studentNisOrId}_${saltKey}`;
+  for (let i = 0; i < str.length; i++) {
+    seedHash = (seedHash << 5) - seedHash + str.charCodeAt(i);
+    seedHash |= 0;
+  }
+  let seed = Math.abs(seedHash) || 12345;
+
+  const seededRandom = () => {
+    seed = (seed * 9301 + 49297) % 233280;
+    return Math.abs(seed) / 233280;
+  };
+
+  if (shouldShuffleQuestions) {
+    for (let i = cleanList.length - 1; i > 0; i--) {
+      const j = Math.floor(seededRandom() * (i + 1));
+      if (j >= 0 && j <= i) {
+        const temp = cleanList[i];
+        cleanList[i] = cleanList[j];
+        cleanList[j] = temp;
+      }
+    }
+  }
+
+  if (shouldShuffleOptions) {
+    cleanList.forEach((item) => {
+      const indexedOpts = item.options.map((text, origIdx) => ({
+        text,
+        isCorrect: origIdx === item.correct
+      }));
+      for (let i = indexedOpts.length - 1; i > 0; i--) {
+        const j = Math.floor(seededRandom() * (i + 1));
+        if (j >= 0 && j <= i) {
+          const temp = indexedOpts[i];
+          indexedOpts[i] = indexedOpts[j];
+          indexedOpts[j] = temp;
+        }
+      }
+      item.options = indexedOpts.map((o) => o.text);
+      const newCorrectIdx = indexedOpts.findIndex((o) => o.isCorrect);
+      item.correct = newCorrectIdx >= 0 ? newCorrectIdx : 0;
+    });
+  }
+
+  return cleanList.map((item, idx) => ({
+    ...item,
+    number: idx + 1
+  }));
+}
+
 /**
  * Deterministically shuffles questions for a specific student and subject.
  * - When subjectKey is 'all', selects 30 balanced questions across all subjects.
@@ -1387,58 +1496,34 @@ export const masterCbtQuestions: CbtQuestionItem[] = [
 export function getShuffledQuestionsForStudent(
   studentNisOrId: string,
   sessionSalt: number = 0,
-  subjectKey: string = 'all'
+  subjectKey: string = 'all',
+  customPool?: CbtQuestionItem[]
 ): CbtQuestionItem[] {
+  const sourcePool = customPool && customPool.length > 0 ? customPool : enrichedMasterCbtQuestions;
   let pool: CbtQuestionItem[] = [];
 
   if (!subjectKey || subjectKey === 'all') {
-    // For 'all', we take a balanced set of 30 questions (3 from each subject)
     const subjects = ['fikih', 'qurdis', 'aqidah', 'arab', 'ski', 'matematika', 'ipas', 'indo', 'pancasila', 'sbdp'];
     subjects.forEach((subj) => {
-      const match = masterCbtQuestions.filter((q) => q.subjectKey === subj);
+      const match = sourcePool.filter((q) => q.subjectKey === subj);
       pool.push(...match.slice(0, 3));
     });
-    // Ensure we have 30 questions
     if (pool.length < 30) {
-      const remaining = masterCbtQuestions.filter((q) => !pool.includes(q));
+      const remaining = sourcePool.filter((q) => !pool.includes(q));
       pool.push(...remaining.slice(0, 30 - pool.length));
     }
   } else {
-    pool = masterCbtQuestions.filter((q) => q.subjectKey === subjectKey);
-    // Fallback if none matched
+    pool = sourcePool.filter((q) => q.subjectKey === subjectKey);
     if (pool.length === 0) {
-      pool = [...masterCbtQuestions];
+      pool = [...sourcePool];
     }
   }
 
-  // Compute positive 32-bit integer hash from student identifier, subject, and salt
-  let seedHash = 0;
-  const str = `${studentNisOrId}_${subjectKey}_${sessionSalt}`;
-  for (let i = 0; i < str.length; i++) {
-    seedHash = (seedHash << 5) - seedHash + str.charCodeAt(i);
-    seedHash |= 0;
-  }
-  let seed = Math.abs(seedHash) || 12345;
-
-  // Linear congruential pseudo-random generator strictly yielding [0, 1)
-  const seededRandom = () => {
-    seed = (seed * 9301 + 49297) % 233280;
-    return Math.abs(seed) / 233280;
-  };
-
-  // Shallow copy and Fisher-Yates shuffle with strictly bounded positive indices
-  const shuffled = [...pool];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(seededRandom() * (i + 1));
-    if (j >= 0 && j <= i) {
-      const temp = shuffled[i];
-      shuffled[i] = shuffled[j];
-      shuffled[j] = temp;
-    }
-  }
-
-  return shuffled.filter(Boolean).map((item, idx) => ({
-    ...item,
-    number: idx + 1
-  }));
+  return shuffleQuestionsDeterministically(
+    pool,
+    studentNisOrId,
+    `${subjectKey}_${sessionSalt}`,
+    true,
+    false
+  );
 }

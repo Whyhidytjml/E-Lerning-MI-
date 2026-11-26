@@ -35,31 +35,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const studentLow = mockUserAccounts.find(u => u.role === 'siswa_rendah') || mockUserAccounts[0];
-  const studentHigh = mockUserAccounts.find(u => u.role === 'siswa_tinggi') || mockUserAccounts[1];
+  const studentAccounts = mockUserAccounts.filter(u => u.role === 'siswa');
   const teacherAccounts = mockUserAccounts.filter(u => u.role === 'guru');
-  const parentUser = mockUserAccounts.find(u => u.role === 'orang_tua') || mockUserAccounts[mockUserAccounts.length - 2];
+  const parentAccounts = mockUserAccounts.filter(u => u.role === 'orang_tua');
   const adminUser = mockUserAccounts.find(u => u.role === 'admin') || mockUserAccounts[mockUserAccounts.length - 1];
+
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(studentAccounts[0]?.id || 'usr_std_01');
+  const activeSelectedStudent = studentAccounts.find(s => s.id === selectedStudentId) || studentAccounts[0];
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(teacherAccounts[0]?.id || 'usr_guru_01');
   const activeSelectedTeacher = teacherAccounts.find(t => t.id === selectedTeacherId) || teacherAccounts[0];
 
+  const [selectedParentId, setSelectedParentId] = useState<string>(parentAccounts[0]?.id || 'usr_parent_01');
+  const activeSelectedParent = parentAccounts.find(p => p.id === selectedParentId) || parentAccounts[0];
+
   const roleOptions: Array<{ role: Role; label: string; desc: string; icon: string; user: UserAccount; usernameHint: string }> = [
     {
-      role: 'siswa_rendah',
-      label: 'Siswa Rendah (Kls 1–3)',
-      desc: `${studentLow.name} · ${studentLow.identifier}`,
-      icon: studentLow.avatar,
-      user: studentLow,
-      usernameHint: studentLow.username
-    },
-    {
-      role: 'siswa_tinggi',
-      label: 'Siswa Tinggi (Kls 4–6)',
-      desc: `${studentHigh.name} · ${studentHigh.identifier}`,
-      icon: studentHigh.avatar,
-      user: studentHigh,
-      usernameHint: studentHigh.username
+      role: 'siswa',
+      label: 'Siswa / Santri (Semua Kelas 1–6)',
+      desc: `${activeSelectedStudent.name} · ${activeSelectedStudent.title}`,
+      icon: activeSelectedStudent.avatar,
+      user: activeSelectedStudent,
+      usernameHint: activeSelectedStudent.username
     },
     {
       role: 'guru',
@@ -72,10 +69,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
     {
       role: 'orang_tua',
       label: 'Orang Tua / Wali Santri',
-      desc: `${parentUser.name} · ${parentUser.title}`,
-      icon: parentUser.avatar,
-      user: parentUser,
-      usernameHint: parentUser.username
+      desc: `${activeSelectedParent.name} · ${activeSelectedParent.title}`,
+      icon: activeSelectedParent.avatar,
+      user: activeSelectedParent,
+      usernameHint: activeSelectedParent.username
     },
     {
       role: 'admin',
@@ -130,8 +127,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
         return uName.includes(cleanInput) || 
                name.includes(cleanInput) || 
                iden.includes(cleanInput) ||
-               (cleanInput === 'ahmad' && u.role === 'siswa_rendah') ||
-               (cleanInput === 'fatimah' && u.role === 'siswa_tinggi') ||
+               (cleanInput === 'siswa' && u.role === 'siswa') ||
+               (cleanInput === 'ahmad' && u.id === 'usr_std_01') ||
+               (cleanInput === 'fatimah' && u.id === 'usr_std_02') ||
                (cleanInput === 'ridwan' && u.role === 'guru') ||
                (cleanInput === 'aisyah' && u.role === 'orang_tua') ||
                (cleanInput === 'admin' && u.role === 'admin');
@@ -301,7 +299,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                     className="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-900 text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1"
                   >
                     <span>{opt.icon}</span>
-                    <span>{opt.user.name.split(' ')[0]} ({opt.role.replace('siswa_', 'kls-')})</span>
+                    <span>{opt.user.name.split(' ')[0]} ({opt.role})</span>
                   </button>
                 ))}
               </div>
@@ -344,6 +342,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                     </div>
                   </button>
 
+                  {item.role === 'siswa' && (
+                    <div className="px-3 py-2 bg-emerald-50/80 rounded-xl border border-emerald-200/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-emerald-900">Pilih Akun Siswa / Kelas:</span>
+                      <select
+                        value={selectedStudentId}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          setSelectedStudentId(e.target.value);
+                        }}
+                        className="bg-white border border-emerald-300 text-emerald-950 rounded-lg px-2 py-1 text-xs font-semibold cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
+                      >
+                        {studentAccounts.map(std => (
+                          <option key={std.id} value={std.id}>
+                            {std.avatar} {std.name} ({std.title})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
                   {item.role === 'guru' && (
                     <div className="px-3 py-2 bg-blue-50/80 rounded-xl border border-blue-200/60 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-blue-900">Pilih Guru Sesuai Pemetaan (10 Guru):</span>
@@ -358,6 +376,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                         {teacherAccounts.map(tch => (
                           <option key={tch.id} value={tch.id}>
                             {tch.avatar} {tch.name} ({tch.title})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {item.role === 'orang_tua' && (
+                    <div className="px-3 py-2 bg-rose-50/80 rounded-xl border border-rose-200/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-rose-900">Pilih Akun Wali / Orang Tua:</span>
+                      <select
+                        value={selectedParentId}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          setSelectedParentId(e.target.value);
+                        }}
+                        className="bg-white border border-rose-300 text-rose-950 rounded-lg px-2 py-1 text-xs font-semibold cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-rose-500"
+                      >
+                        {parentAccounts.map(prt => (
+                          <option key={prt.id} value={prt.id}>
+                            {prt.avatar} {prt.name} ({prt.title})
                           </option>
                         ))}
                       </select>

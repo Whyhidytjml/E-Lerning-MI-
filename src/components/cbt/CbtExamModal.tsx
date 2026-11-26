@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Student, CbtExamResult } from '../../types/lms';
+import { Student, CbtExamResult, CbtExamPackage } from '../../types/lms';
 import {
   cbtSubjectList,
-  CbtSubjectItem,
-  getShuffledQuestionsForStudent,
+  shuffleQuestionsDeterministically,
   CbtQuestionItem
 } from '../../data/cbtQuestions';
 import { saveCbtResult } from '../../utils/cbtStorage';
+import { getStoredQuestionBank, QUESTION_BANK_UPDATED_EVENT } from '../../utils/questionBankStorage';
+import { getStoredCbtPackages, CBT_PACKAGES_UPDATED_EVENT } from '../../utils/cbtPackageStorage';
 import { soundEngine } from '../../utils/audio';
 import confetti from 'canvas-confetti';
 import {
@@ -45,8 +46,27 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
   onComplete,
   initialSubjectId = null
 }) => {
-  // Currently selected subject (null means showing the Subject Selection Hub)
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  // Live Question Bank & Teacher-Configured CBT Packages
+  const [questionBank, setQuestionBank] = useState<CbtQuestionItem[]>(() => getStoredQuestionBank());
+  const [cbtPackages, setCbtPackages] = useState<CbtExamPackage[]>(() => getStoredCbtPackages());
+
+  useEffect(() => {
+    const syncBank = () => setQuestionBank(getStoredQuestionBank());
+    const syncPkgs = () => setCbtPackages(getStoredCbtPackages());
+    window.addEventListener(QUESTION_BANK_UPDATED_EVENT, syncBank);
+    window.addEventListener(CBT_PACKAGES_UPDATED_EVENT, syncPkgs);
+    window.addEventListener('storage', syncBank);
+    window.addEventListener('storage', syncPkgs);
+    return () => {
+      window.removeEventListener(QUESTION_BANK_UPDATED_EVENT, syncBank);
+      window.removeEventListener(CBT_PACKAGES_UPDATED_EVENT, syncPkgs);
+      window.removeEventListener('storage', syncBank);
+      window.removeEventListener('storage', syncPkgs);
+    };
+  }, []);
+
+  // Currently selected CBT Package ID (null means showing the CBT Package / Subject Selection Hub)
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const [subjectFilterCategory, setSubjectFilterCategory] = useState<'all' | 'kemenag' | 'umum'>('all');
 
   // Session seed/salt to allow re-taking the test with a fresh permutation if desired
@@ -64,9 +84,10 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
   const [score, setScore] = useState<number>(0);
   const [correctCount, setCorrectCount] = useState<number>(0);
 
-  // Confirm finish modal & incomplete warning modal
+  // Confirm finish modal & incomplete warning modal & exit warning
   const [showConfirmSubmit, setShowConfirmSubmit] = useState<boolean>(false);
   const [showIncompleteAlert, setShowIncompleteAlert] = useState<boolean>(false);
+  const [exitConfirmAction, setExitConfirmAction] = useState<'hub' | 'close' | null>(null);
 
   // Navigator drawer state (on mobile/desktop)
   const [showQuestionGrid, setShowQuestionGrid] = useState<boolean>(false);
@@ -77,45 +98,70 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
   // Auto-submit alert message
   const [autoSubmitNotice, setAutoSubmitNotice] = useState<boolean>(false);
 
-  // Identify active subject object
-  const currentSubject: CbtSubjectItem | { id: string; name: string; shortName: string; category: 'kemenag'; teacherName: string; durationMinutes: number; questionCount: number; description: string; gradient: string; borderColor: string; iconBg: string; badgeBg: string; } | null = useMemo(() => {
-    if (!selectedSubjectId) return null;
-    if (selectedSubjectId === 'all') {
-      return {
-        id: 'all',
-        name: 'Paket Terpadu (Semua Mapel)',
-        shortName: 'Semua Mapel',
-        category: 'kemenag',
-        teacherName: 'Tim Kurikulum MI Darul Ulum',
-        durationMinutes: 30,
-        questionCount: 30,
-        description: 'Simulasi ujian komprehensif gabungan seluruh mata pelajaran madrasah.',
-        gradient: 'from-slate-900 via-emerald-950 to-slate-900',
-        borderColor: 'border-emerald-500',
-        iconBg: 'bg-emerald-500 text-slate-950',
-        badgeBg: 'bg-emerald-500 text-slate-950'
-      };
-    }
-    return cbtSubjectList.find((s) => s.id === selectedSubjectId) || null;
-  }, [selectedSubjectId]);
+  const bankById = useMemo(() => {
+    const map = new Map<string, CbtQuestionItem>();
+    questionBank.forEach((q) => map.set(q.id, q));
+    return map;
+  }, [questionBank]);
 
-  // Deterministically shuffled questions for this specific student and selected subject
+  // Active CBT packages eligible for this student's grade (0 = Semua Kelas or exact student.grade)
+  const availablePackages = useMemo(() => {
+    return cbtPackages
+      .map((pkg) => {
+        const resolved = pkg.questionIds
+          .map((id) => bankById.get(id))
+          .filter((item): item is CbtQuestionItem => Boolean(item));
+        return { pkg, resolvedCount: resolved.length };
+      })
+      .filter(
+        ({ pkg, resolvedCount }) =>
+          pkg.isActive &&
+          resolvedCount > 0 &&
+          (pkg.grade === 0 || pkg.grade === student.grade)
+      );
+  }, [cbtPackages, bankById, student.grade]);
+
+  const currentPackage: CbtExamPackage | null = useMemo(() => {
+    if (!selectedPackageId) return null;
+    return cbtPackages.find((p) => p.id === selectedPackageId) || null;
+  }, [selectedPackageId, cbtPackages]);
+
+  const currentSubjectMeta = useMemo(() => {
+    if (!currentPackage) return null;
+    return cbtSubjectList.find((s) => s.id === currentPackage.subjectKey) || null;
+  }, [currentPackage]);
+
+  // Deterministically shuffled questions for this specific student and selected CBT package
   const questions: CbtQuestionItem[] = useMemo(() => {
-    if (!selectedSubjectId) return [];
+    if (!currentPackage) return [];
+    const selectedPool = currentPackage.questionIds
+      .map((id) => bankById.get(id))
+      .filter((item): item is CbtQuestionItem => Boolean(item));
     const studentIdentifier = student.nis || student.id || 'std_default';
-    return getShuffledQuestionsForStudent(studentIdentifier, sessionSalt, selectedSubjectId);
-  }, [student.nis, student.id, sessionSalt, selectedSubjectId]);
+    return shuffleQuestionsDeterministically(
+      selectedPool,
+      studentIdentifier,
+      `${currentPackage.id}_${sessionSalt}`,
+      currentPackage.shuffleQuestions,
+      Boolean(currentPackage.shuffleOptions)
+    );
+  }, [currentPackage, bankById, student.nis, student.id, sessionSalt]);
 
   const totalQuestions = questions.length;
-  const examDurationSeconds = (currentSubject?.durationMinutes || 15) * 60;
+  const examDurationSeconds = (currentPackage?.durationMinutes || 15) * 60;
 
   // Reset state when modal opens or initialSubjectId changes
   useEffect(() => {
     if (isOpen) {
+      setQuestionBank(getStoredQuestionBank());
+      setCbtPackages(getStoredCbtPackages());
       if (initialSubjectId) {
-        setSelectedSubjectId(initialSubjectId);
+        const matched = cbtPackages.find(
+          (p) => p.id === initialSubjectId || p.subjectKey === initialSubjectId
+        );
+        setSelectedPackageId(matched ? matched.id : null);
       } else {
-        setSelectedSubjectId(null);
+        setSelectedPackageId(null);
       }
       setCurrentIndex(0);
       setAnswers({});
@@ -123,15 +169,16 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
       setIsFinished(false);
       setShowConfirmSubmit(false);
       setShowIncompleteAlert(false);
+      setExitConfirmAction(null);
       setShowReview(false);
       setAutoSubmitNotice(false);
     }
   }, [isOpen, initialSubjectId]);
 
-  // Reset exam whenever a subject is picked or sessionSalt changes
+  // Reset exam whenever a package is picked or sessionSalt changes
   useEffect(() => {
-    if (selectedSubjectId && currentSubject) {
-      const dur = currentSubject.durationMinutes * 60;
+    if (selectedPackageId && currentPackage) {
+      const dur = currentPackage.durationMinutes * 60;
       setSecondsLeft(dur);
       setTimerActive(true);
       setCurrentIndex(0);
@@ -140,10 +187,11 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
       setIsFinished(false);
       setShowConfirmSubmit(false);
       setShowIncompleteAlert(false);
+      setExitConfirmAction(null);
       setShowReview(false);
       setAutoSubmitNotice(false);
     }
-  }, [selectedSubjectId, sessionSalt, currentSubject]);
+  }, [selectedPackageId, sessionSalt, currentPackage?.id]);
 
   // Calculate score and finish
   const calculateAndFinish = () => {
@@ -176,14 +224,15 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
       studentName: student.name,
       studentGrade: student.grade,
       className: student.gradeLabel,
-      subjectId: selectedSubjectId || 'all',
-      subjectName: currentSubject?.name || 'Asesmen CBT',
-      category: (currentSubject?.category as any) || 'kemenag',
+      packageId: currentPackage?.id,
+      subjectId: currentPackage?.subjectKey || 'all',
+      subjectName: currentPackage?.title || currentPackage?.subjectName || 'Asesmen CBT',
+      category: (currentPackage?.category as any) || 'kemenag',
       score: finalScore,
       totalQuestions,
       correctCount: correct,
       wrongCount: totalQuestions - correct,
-      unansweredCount: 0,
+      unansweredCount: Math.max(0, totalQuestions - Object.keys(answers).length),
       predicate,
       completedAt: new Date().toLocaleDateString('id-ID', {
         day: 'numeric',
@@ -196,7 +245,8 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
       packageCode: studentPackageCode,
       durationSpentMinutes: durationSpent,
       isPassed: finalScore >= 70,
-      answersSnapshot: { ...answers }
+      answersSnapshot: { ...answers },
+      questionIdsSnapshot: questions.map((q) => q.id)
     };
 
     saveCbtResult(resultRecord);
@@ -224,7 +274,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
 
   // Active Timer Countdown Effect
   useEffect(() => {
-    if (!isOpen || !selectedSubjectId || isFinished || !timerActive) return;
+    if (!isOpen || !selectedPackageId || isFinished || !timerActive) return;
 
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
@@ -238,7 +288,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isOpen, selectedSubjectId, isFinished, timerActive, answers, questions]);
+  }, [isOpen, selectedPackageId, isFinished, timerActive, answers, questions]);
 
   // Format seconds into MM:SS
   const formatTime = (totalSecs: number) => {
@@ -271,14 +321,14 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
 
   // Unique hash code for anti-cheat verification badge
   const studentPackageCode = useMemo(() => {
-    const idStr = `${student.nis || student.id || 'STD'}-${selectedSubjectId || 'ALL'}-${sessionSalt}`;
+    const idStr = `${student.nis || student.id || 'STD'}-${selectedPackageId || 'ALL'}-${sessionSalt}`;
     let hash = 0;
     for (let i = 0; i < idStr.length; i++) {
       hash = (hash << 5) - hash + idStr.charCodeAt(i);
       hash |= 0;
     }
     return `PKT-${Math.abs(hash).toString(16).toUpperCase().padStart(4, '0')}`;
-  }, [student.nis, student.id, selectedSubjectId, sessionSalt]);
+  }, [student.nis, student.id, selectedPackageId, sessionSalt]);
 
   // Answered stats
   const answeredCount = Object.keys(answers).length;
@@ -304,37 +354,44 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
     }
   };
 
-  // Switch back to Subject Hub
+  // Switch back to Subject/Package Hub
   const handleBackToSubjectHub = () => {
     soundEngine.playClick();
     if (!isFinished && answeredCount > 0) {
-      if (confirm('Ujian sedang berjalan. Jika Anda kembali ke daftar mapel, progres ujian saat ini akan dibatalkan. Lanjutkan?')) {
-        setSelectedSubjectId(null);
-      }
+      setExitConfirmAction('hub');
     } else {
-      setSelectedSubjectId(null);
+      setSelectedPackageId(null);
     }
   };
 
-  // Filtered subject list based on category tab
-  const filteredSubjects = useMemo(() => {
-    if (subjectFilterCategory === 'all') return cbtSubjectList;
-    return cbtSubjectList.filter((s) => s.category === subjectFilterCategory);
-  }, [subjectFilterCategory]);
+  const featuredAllPackage = useMemo(
+    () => availablePackages.find(({ pkg }) => pkg.subjectKey === 'all') || null,
+    [availablePackages]
+  );
+
+  const filteredPackageCards = useMemo(() => {
+    return availablePackages.filter(({ pkg }) => {
+      if (pkg.subjectKey === 'all') return false;
+      if (subjectFilterCategory === 'all') return true;
+      return pkg.category === subjectFilterCategory;
+    });
+  }, [availablePackages, subjectFilterCategory]);
 
   // Early return if modal not open
   if (!isOpen) return null;
 
   const currentQ = questions[currentIndex];
+  const activeShortName = currentSubjectMeta?.shortName || currentPackage?.subjectName || 'CBT';
+  const activeDisplayTitle = currentPackage?.title || currentPackage?.subjectName || 'Asesmen CBT';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in">
       <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[95vh] shadow-2xl border border-slate-100 flex flex-col overflow-hidden">
         
         {/* ========================================================================= */}
-        {/* VIEW 1: SUBJECT SELECTION HUB (When selectedSubjectId === null)           */}
+        {/* VIEW 1: CBT PACKAGE / SUBJECT SELECTION HUB                               */}
         {/* ========================================================================= */}
-        {!selectedSubjectId ? (
+        {!selectedPackageId ? (
           <div className="flex-1 flex flex-col overflow-hidden">
             {/* Hub Header */}
             <div className="p-5 sm:p-6 border-b border-slate-200 bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
@@ -376,7 +433,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Semua Mapel ({cbtSubjectList.length})
+                  Semua Paket ({availablePackages.filter((x) => x.pkg.subjectKey !== 'all').length})
                 </button>
                 <button
                   onClick={() => setSubjectFilterCategory('kemenag')}
@@ -386,7 +443,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  PAI & Kemenag (5)
+                  PAI & Kemenag ({availablePackages.filter((x) => x.pkg.subjectKey !== 'all' && x.pkg.category === 'kemenag').length})
                 </button>
                 <button
                   onClick={() => setSubjectFilterCategory('umum')}
@@ -396,12 +453,12 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Mata Pelajaran Umum (5)
+                  Mata Pelajaran Umum ({availablePackages.filter((x) => x.pkg.subjectKey !== 'all' && x.pkg.category === 'umum').length})
                 </button>
               </div>
 
               <div className="text-[11px] text-slate-500 font-medium">
-                Sistem mengacak nomor soal secara otomatis untuk setiap santri
+                Soal dari Bank Soal Guru • Acak nomor otomatis untuk tiap santri
               </div>
             </div>
 
@@ -409,92 +466,116 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
               
               {/* Optional: Comprehensive Multi-Subject Banner */}
-              <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-slate-900 via-emerald-950 to-teal-950 text-white border border-emerald-500/30 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-wide flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 text-slate-950" />
-                      <span>Paket Ujian Terpadu</span>
-                    </span>
-                    <span className="text-xs text-emerald-300 font-medium">
-                      30 Soal Campuran • Waktu 30 Menit
-                    </span>
+              {featuredAllPackage && (
+                <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-slate-900 via-emerald-950 to-teal-950 text-white border border-emerald-500/30 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] uppercase tracking-wide flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-slate-950" />
+                        <span>Paket Ujian Terpadu</span>
+                      </span>
+                      <span className="text-xs text-emerald-300 font-medium">
+                        {featuredAllPackage.resolvedCount} Soal Terpilih • Waktu {featuredAllPackage.pkg.durationMinutes} Menit
+                      </span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold font-serif text-white">
+                      {featuredAllPackage.pkg.title}
+                    </h3>
+                    <p className="text-xs text-slate-300 max-w-lg">
+                      {featuredAllPackage.pkg.description}
+                    </p>
                   </div>
-                  <h3 className="text-base sm:text-lg font-bold font-serif text-white">
-                    Simulasi Asesmen Komprehensif (Semua Mapel)
-                  </h3>
-                  <p className="text-xs text-slate-300 max-w-lg">
-                    Ujian latihan gabungan seluruh mata pelajaran (PAI, Bahasa, Matematika, IPAS, PPKn, & SBdP) untuk persiapan Asesmen Madrasah.
-                  </p>
-                </div>
 
-                <button
-                  onClick={() => {
-                    soundEngine.playClick();
-                    setSelectedSubjectId('all');
-                  }}
-                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs cursor-pointer shadow-lg transition-transform active:scale-95 shrink-0 flex items-center justify-center gap-2"
-                >
-                  <span>Mulai Ujian Terpadu</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Subject Cards Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-4">
-                {filteredSubjects.map((subj) => (
-                  <div
-                    key={subj.id}
-                    className="p-5 rounded-3xl bg-white border border-slate-200 hover:border-emerald-500 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group space-y-4"
+                  <button
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setSelectedPackageId(featuredAllPackage.pkg.id);
+                    }}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs cursor-pointer shadow-lg transition-transform active:scale-95 shrink-0 flex items-center justify-center gap-2"
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-bold text-sm shadow-xs ${subj.iconBg}`}>
-                            <BookOpen className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${subj.badgeBg}`}>
-                              {subj.category === 'kemenag' ? 'PAI & Kemenag' : 'Umum / Tematik'}
-                            </span>
-                            <h4 className="text-base font-bold text-slate-900 group-hover:text-emerald-800 transition-colors">
-                              {subj.name}
-                            </h4>
-                          </div>
-                        </div>
+                    <span>Mulai Ujian Terpadu</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
-                        <div className="text-right">
-                          <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700 font-mono font-bold text-xs border border-slate-200 flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-emerald-600" />
-                            <span>{subj.durationMinutes} Menit</span>
-                          </span>
-                        </div>
-                      </div>
-
-                      <p className="text-xs text-slate-500 leading-relaxed">
-                        {subj.description}
-                      </p>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                      <div className="text-[11px] text-slate-500">
-                        Guru: <strong className="text-slate-700 font-medium">{subj.teacherName}</strong>
-                      </div>
-
-                      <button
-                        onClick={() => {
-                          soundEngine.playClick();
-                          setSelectedSubjectId(subj.id);
-                        }}
-                        className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center gap-1.5 group-hover:bg-emerald-600"
+              {/* Subject / Package Cards Grid */}
+              {filteredPackageCards.length === 0 ? (
+                <div className="p-8 rounded-3xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                  Belum ada paket CBT aktif untuk filter kategori ini di Kelas {student.grade}.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-4">
+                  {filteredPackageCards.map(({ pkg, resolvedCount }) => {
+                    const subjMeta = cbtSubjectList.find((s) => s.id === pkg.subjectKey);
+                    const iconBg = subjMeta?.iconBg || 'bg-emerald-100 text-emerald-800';
+                    const badgeBg = subjMeta?.badgeBg || 'bg-emerald-100 text-emerald-800';
+                    return (
+                      <div
+                        key={pkg.id}
+                        className="p-5 rounded-3xl bg-white border border-slate-200 hover:border-emerald-500 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between group space-y-4"
                       >
-                        <span>Mulai CBT ({subj.questionCount} Soal)</span>
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-3">
+                              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-bold text-sm shadow-xs ${iconBg}`}>
+                                <BookOpen className="w-5 h-5" />
+                              </div>
+                              <div>
+                                <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${badgeBg}`}>
+                                    {pkg.subjectName}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
+                                    {pkg.grade === 0 ? 'Semua Kelas' : `Kelas ${pkg.grade}`}
+                                  </span>
+                                </div>
+                                <h4 className="text-base font-bold text-slate-900 group-hover:text-emerald-800 transition-colors">
+                                  {pkg.title}
+                                </h4>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700 font-mono font-bold text-xs border border-slate-200 flex items-center gap-1">
+                                <Clock className="w-3 h-3 text-emerald-600" />
+                                <span>{pkg.durationMinutes} Menit</span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <p className="text-xs text-slate-500 leading-relaxed">
+                            {pkg.description}
+                          </p>
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                          <div className="text-[11px] text-slate-500 space-y-0.5">
+                            <div>Guru: <strong className="text-slate-700 font-medium">{pkg.teacherName}</strong></div>
+                            {pkg.shuffleQuestions && (
+                              <div className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                                <Shuffle className="w-3 h-3" />
+                                <span>Urutan soal diacak tiap siswa</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            onClick={() => {
+                              soundEngine.playClick();
+                              setSelectedPackageId(pkg.id);
+                            }}
+                            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center gap-1.5 group-hover:bg-emerald-600 shrink-0"
+                          >
+                            <span>Mulai CBT ({resolvedCount} Soal)</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
             </div>
 
@@ -533,18 +614,18 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
 
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-black text-[10px] tracking-wide uppercase flex items-center gap-1 shadow-xs">
                     <Shuffle className="w-3 h-3" />
-                    <span>CBT {currentSubject?.shortName}</span>
+                    <span>CBT {activeShortName}</span>
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-emerald-300 font-mono text-[10px] border border-white/20">
                     Kode: {studentPackageCode}
                   </span>
                 </div>
                 <h2 className="text-base sm:text-lg font-bold font-serif text-white flex items-center gap-2">
-                  <span>Simulasi CBT: {currentSubject?.name}</span>
+                  <span>{activeDisplayTitle}</span>
                   <span className="text-xs font-normal text-slate-300">({totalQuestions} Soal Terpilih)</span>
                 </h2>
                 <div className="text-[11px] text-emerald-300">
-                  Pengampu: {currentSubject?.teacherName} • Santri: {student.name} ({student.gradeLabel})
+                  Pengampu: {currentPackage?.teacherName} • Santri: {student.name} ({student.gradeLabel})
                 </div>
               </div>
 
@@ -590,9 +671,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                     onClick={() => {
                       soundEngine.playClick();
                       if (!isFinished && answeredCount > 0) {
-                        if (confirm('Ujian sedang berlangsung. Apakah Anda yakin ingin keluar? Jawaban sementara akan dibatalkan.')) {
-                          onClose();
-                        }
+                        setExitConfirmAction('close');
                       } else {
                         onClose();
                       }
@@ -730,7 +809,9 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-[11px] text-slate-500 flex items-center gap-2">
                         <Shuffle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                         <span>
-                          Sistem mengacak urutan soal secara unik untuk akun <strong>{student.name}</strong>. Soal sama dengan teman sekelas namun nomor soal berbeda.
+                          {currentPackage?.shuffleQuestions
+                            ? <>Sistem mengacak urutan soal secara unik untuk akun <strong>{student.name}</strong>. Soal sama dengan teman sekelas namun nomor soal berbeda.</>
+                            : <>Soal ditampilkan sesuai urutan paket ujian dari guru untuk <strong>{student.name}</strong>.</>}
                         </span>
                       </div>
                     </>
@@ -745,7 +826,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                 >
                   <div className="pb-3 border-b border-slate-200">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                      <span>Nomor Soal {currentSubject?.shortName}</span>
+                      <span>Nomor Soal {activeShortName}</span>
                       <span className="font-mono text-emerald-700 text-[11px]">
                         {answeredCount} / {totalQuestions} Terisi
                       </span>
@@ -831,17 +912,17 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                     🏆
                   </div>
                   <h3 className="text-xl sm:text-2xl font-bold font-serif text-slate-900">
-                    Alhamdulillah, Simulasi CBT {currentSubject?.name} Selesai!
+                    Alhamdulillah, {activeDisplayTitle} Selesai!
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                    Santri <strong>{student.name}</strong> telah menyelesaikan <strong>{totalQuestions} soal</strong> evaluasi mata pelajaran {currentSubject?.name}.
+                    Santri <strong>{student.name}</strong> telah menyelesaikan <strong>{totalQuestions} soal</strong> evaluasi {currentPackage?.subjectName}.
                   </p>
                 </div>
 
                 {/* Score Showcase Card */}
                 <div className="p-6 bg-gradient-to-br from-emerald-50 via-teal-50 to-white rounded-3xl border border-emerald-200 max-w-md mx-auto shadow-xs text-center space-y-4">
                   <div className="text-xs font-bold text-emerald-900 uppercase tracking-wider">
-                    Skor Akhir {currentSubject?.name}
+                    Skor Akhir {activeShortName}
                   </div>
                   <div className="text-5xl font-black font-mono text-emerald-950">
                     {score} <span className="text-2xl font-bold text-emerald-700">/ 100</span>
@@ -879,7 +960,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                     className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Eye className="w-4 h-4 text-emerald-700" />
-                    <span>{showReview ? 'Sembunyikan Pembahasan Soal' : `Lihat Pembahasan Lengkap ${currentSubject?.name}`}</span>
+                    <span>{showReview ? 'Sembunyikan Pembahasan Soal' : `Lihat Pembahasan Lengkap ${activeShortName}`}</span>
                   </button>
                 </div>
 
@@ -888,7 +969,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                   <div className="space-y-4 pt-2">
                     <div className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
                       <BookOpen className="w-4 h-4 text-emerald-700" />
-                      <span>Kunci Jawaban & Pembahasan ({currentSubject?.teacherName}):</span>
+                      <span>Kunci Jawaban & Pembahasan ({currentPackage?.teacherName}):</span>
                     </div>
 
                     <div className="space-y-3">
@@ -1035,7 +1116,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                     <button
                       onClick={() => {
                         soundEngine.playClick();
-                        setSelectedSubjectId(null);
+                        setSelectedPackageId(null);
                         setIsFinished(false);
                       }}
                       className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
@@ -1057,6 +1138,47 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
               )}
             </div>
 
+            {/* ================= EXIT / SWITCH CONFIRM MODAL ================= */}
+            {exitConfirmAction && (
+              <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+                <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-amber-100 space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <div className="text-center space-y-1">
+                    <h4 className="text-base font-bold font-serif text-slate-900">
+                      Ujian Sedang Berlangsung
+                    </h4>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Anda sudah menjawab <strong>{answeredCount} dari {totalQuestions}</strong> soal. Jika keluar sekarang, progres jawaban sementara akan dibatalkan.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 pt-2">
+                    <button
+                      onClick={() => setExitConfirmAction(null)}
+                      className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer"
+                    >
+                      Lanjutkan Ujian
+                    </button>
+                    <button
+                      onClick={() => {
+                        const action = exitConfirmAction;
+                        setExitConfirmAction(null);
+                        if (action === 'hub') {
+                          setSelectedPackageId(null);
+                        } else {
+                          onClose();
+                        }
+                      }}
+                      className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+                    >
+                      Ya, Keluar Sesi
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* ================= INCOMPLETE EXAM ALERT MODAL ================= */}
             {showIncompleteAlert && (
               <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
@@ -1067,7 +1189,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
 
                   <div className="text-center space-y-1">
                     <h4 className="text-base font-bold font-serif text-slate-900">
-                      Ujian {currentSubject?.name} Belum Lengkap!
+                      Ujian {activeShortName} Belum Lengkap!
                     </h4>
                     <p className="text-xs text-rose-600 font-semibold">
                       Santri belum dapat mengumpulkan ujian.
@@ -1116,7 +1238,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
 
                   <div className="text-center space-y-1">
                     <h4 className="text-base font-bold font-serif text-slate-900">
-                      Konfirmasi Pengumpulan Ujian {currentSubject?.name}
+                      Konfirmasi Pengumpulan {activeDisplayTitle}
                     </h4>
                     <p className="text-xs text-slate-500">
                       Seluruh {totalQuestions} soal telah dijawab. Apakah Anda yakin ingin mengakhiri sesi dan melihat nilai sekarang?
@@ -1126,7 +1248,7 @@ export const CbtExamModal: React.FC<CbtExamModalProps> = ({
                   <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
                     <div className="flex justify-between">
                       <span>Mata Pelajaran:</span>
-                      <strong>{currentSubject?.name}</strong>
+                      <strong>{currentPackage?.subjectName}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span>Total Soal:</span>
