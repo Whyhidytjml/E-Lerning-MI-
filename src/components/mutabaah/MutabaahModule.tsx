@@ -1,32 +1,58 @@
-import React, { useState } from 'react';
-import { MutabaahEntry } from '../../types/lms';
-import { mockMutabaahToday } from '../../data/mockData';
+import React, { useState, useEffect } from 'react';
+import { MutabaahEntry, Student } from '../../types/lms';
+import {
+  getStudentMutabaah,
+  saveStudentMutabaah,
+  MUTABAAH_UPDATED_EVENT
+} from '../../utils/mutabaahStorage';
 import { soundEngine } from '../../utils/audio';
 import confetti from 'canvas-confetti';
-import { 
-  CheckCircle2, 
-  Circle, 
-  Calendar, 
-  Flame, 
-  Sparkles, 
-  Heart, 
-  BookOpen, 
-  Save, 
-  Check, 
-  FileCheck, 
+import {
+  CheckCircle2,
+  Circle,
+  Calendar,
+  Flame,
+  Sparkles,
+  Heart,
+  BookOpen,
+  Save,
+  Check,
   Sun,
   Moon,
-  Clock
+  Clock,
+  ShieldCheck,
+  MessageSquareHeart
 } from 'lucide-react';
 
 interface MutabaahModuleProps {
-  studentName: string;
+  student: Student;
 }
 
-export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) => {
-  const [entry, setEntry] = useState<MutabaahEntry>(mockMutabaahToday);
+export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ student }) => {
+  const [entry, setEntry] = useState<MutabaahEntry>(() => getStudentMutabaah(student.id));
   const [saveToast, setSaveToast] = useState(false);
-  const [parentNotesInput, setParentNotesInput] = useState(entry.parentNotes || '');
+
+  // Reload entry when student changes & listen for live updates from Parent/Teacher accounts
+  useEffect(() => {
+    setEntry(getStudentMutabaah(student.id));
+
+    const handleSync = () => {
+      setEntry(getStudentMutabaah(student.id));
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'madrasahku_mutabaah_entries') {
+        handleSync();
+      }
+    };
+
+    window.addEventListener(MUTABAAH_UPDATED_EVENT, handleSync);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(MUTABAAH_UPDATED_EVENT, handleSync);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [student.id]);
 
   const shalatList: Array<{
     key: keyof MutabaahEntry['shalat'];
@@ -46,7 +72,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
     value: 'masjid' | 'munfarid' | 'tidak' | 'qadha'
   ) => {
     soundEngine.playClick();
-    setEntry(prev => ({
+    setEntry((prev) => ({
       ...prev,
       shalat: {
         ...prev.shalat,
@@ -57,7 +83,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
 
   const toggleSunnah = (key: keyof MutabaahEntry['sunnah']) => {
     soundEngine.playSuccess();
-    setEntry(prev => ({
+    setEntry((prev) => ({
       ...prev,
       sunnah: {
         ...prev.sunnah,
@@ -68,7 +94,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
 
   const toggleAkhlak = (key: keyof MutabaahEntry['akhlakHarian']) => {
     soundEngine.playSuccess();
-    setEntry(prev => ({
+    setEntry((prev) => ({
       ...prev,
       akhlakHarian: {
         ...prev.akhlakHarian,
@@ -84,23 +110,21 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
       spread: 60,
       origin: { y: 0.6 }
     });
-    setEntry(prev => ({
+    const saved = saveStudentMutabaah(student.id, (prev) => ({
       ...prev,
-      parentNotes: parentNotesInput
+      shalat: entry.shalat,
+      sunnah: entry.sunnah,
+      tilawah: entry.tilawah,
+      akhlakHarian: entry.akhlakHarian
     }));
+    setEntry(saved);
     setSaveToast(true);
     setTimeout(() => setSaveToast(false), 3500);
   };
 
-  const handleSignParent = () => {
-    soundEngine.playReward();
-    setEntry(prev => ({
-      ...prev,
-      parentSignature: true
-    }));
-  };
-
-  const completedShalatCount = Object.values(entry.shalat).filter(v => v === 'masjid' || v === 'munfarid').length;
+  const completedShalatCount = Object.values(entry.shalat).filter(
+    (v) => v === 'masjid' || v === 'munfarid'
+  ).length;
 
   return (
     <div className="space-y-8 pb-12">
@@ -109,13 +133,13 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-bold tracking-wider text-teal-300 uppercase mb-2">
-              <span>Pembiasaan Karakter & Adab</span>
+              <span>Pembiasaan Karakter & Adab · {student.gradeLabel}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight font-serif text-white">
               Jurnal Mutaba'ah Yaumiyah (Ibadah Harian)
             </h1>
             <p className="text-xs sm:text-sm text-teal-100/90 mt-2 max-w-xl leading-relaxed">
-              Catatan amalan harian ananda {studentName} untuk menumbuhkan cinta shalat berjamaah, tilawah Al-Qur'an, dan berbakti kepada orang tua.
+              Catatan amalan harian ananda {student.name} yang tersinkronisasi langsung ke akun wali ({student.parentName}) dan Wali Kelas.
             </p>
           </div>
 
@@ -123,7 +147,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
           <div className="bg-white/10 backdrop-blur-md rounded-2xl p-4 border border-white/20 text-center shrink-0 min-w-[180px]">
             <div className="flex items-center justify-center gap-1.5 text-rose-300 font-black text-2xl">
               <Flame className="w-6 h-6 fill-rose-400" />
-              <span>8 Hari</span>
+              <span>{student.streakDays} Hari</span>
             </div>
             <div className="text-xs font-bold text-teal-100 mt-0.5">
               Istiqomah Berjamaah
@@ -134,7 +158,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
           </div>
         </div>
 
-        {/* Date Selector */}
+        {/* Date & Parent Connection Bar */}
         <div className="mt-6 pt-5 border-t border-teal-700/60 flex items-center justify-between flex-wrap gap-3 text-xs">
           <div className="flex items-center gap-2 text-teal-200">
             <Calendar className="w-4 h-4" />
@@ -142,18 +166,24 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
             <span>(14 Rabiul Awal 1448 H)</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 text-teal-100 rounded-full font-semibold border border-white/20">
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
+              <span>Akun Wali Terhubung: {student.parentName}</span>
+            </span>
+
             {entry.parentSignature ? (
-              <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-500/30 text-emerald-200 rounded-full font-bold border border-emerald-400/40">
-                <Check className="w-3.5 h-3.5" /> Terverifikasi Orang Tua
+              <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-500/30 text-emerald-100 rounded-full font-bold border border-emerald-400/50">
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  Diverifikasi Wali{entry.parentSignedAt ? ` (${entry.parentSignedAt})` : ''}
+                </span>
               </span>
             ) : (
-              <button
-                onClick={handleSignParent}
-                className="px-3 py-1 bg-amber-400 hover:bg-amber-300 text-amber-950 font-bold rounded-lg transition-all cursor-pointer shadow-xs"
-              >
-                Tandatangani Sebagai Orang Tua
-              </button>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-400/20 text-amber-200 rounded-full font-bold border border-amber-300/40">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Menunggu Verifikasi Akun Orang Tua</span>
+              </span>
             )}
           </div>
         </div>
@@ -319,7 +349,7 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
                   value={entry.tilawah.detail}
                   onChange={(e) => {
                     const val = e.target.value;
-                    setEntry(prev => ({
+                    setEntry((prev) => ({
                       ...prev,
                       tilawah: { ...prev.tilawah, detail: val }
                     }));
@@ -330,10 +360,12 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
               </div>
 
               <div
-                onClick={() => setEntry(prev => ({
-                  ...prev,
-                  tilawah: { ...prev.tilawah, completed: !prev.tilawah.completed }
-                }))}
+                onClick={() =>
+                  setEntry((prev) => ({
+                    ...prev,
+                    tilawah: { ...prev.tilawah, completed: !prev.tilawah.completed }
+                  }))
+                }
                 className={`p-3 rounded-xl border flex items-center justify-between transition-all cursor-pointer ${
                   entry.tilawah.completed
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
@@ -346,11 +378,11 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
             </div>
           </div>
 
-          {/* Akhlak Harian & Catatan Orang Tua */}
+          {/* Akhlak Harian & Sinkronisasi Catatan Orang Tua */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-bold text-slate-800 text-sm font-serif">
-                04. Akhlak & Catatan Orang Tua
+                04. Akhlak & Evaluasi Orang Tua
               </h3>
               <Heart className="w-4 h-4 text-rose-500" />
             </div>
@@ -377,19 +409,35 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
               </div>
             </div>
 
-            {/* Note Input */}
-            <div className="pt-2">
-              <label className="text-[11px] font-bold text-slate-500 block mb-1">
-                Pesan / Catatan Evaluasi dari Orang Tua:
-              </label>
-              <textarea
-                rows={2}
-                value={parentNotesInput}
-                onChange={(e) => setParentNotesInput(e.target.value)}
-                placeholder="Catatan perkembangan ibadah ananda..."
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-teal-500 resize-none"
-              />
+            {/* Read-only Parent Evaluation Box synced from Parent Dashboard */}
+            <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-200 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-rose-900">
+                <span className="flex items-center gap-1.5">
+                  <MessageSquareHeart className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Catatan dari Wali ({entry.parentSignerName || student.parentName}):</span>
+                </span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] ${
+                  entry.parentSignature ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {entry.parentSignature ? 'Terverifikasi' : 'Belum Diverifikasi'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                {entry.parentNotes?.trim()
+                  ? `"${entry.parentNotes}"`
+                  : 'Belum ada catatan dari orang tua. Simpan jurnal ini agar muncul di Dashboard Orang Tua untuk diverifikasi.'}
+              </p>
             </div>
+
+            {entry.teacherValidated && (
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Cap Validasi {entry.teacherValidatorName || 'Wali Kelas'}</span>
+                </div>
+                {entry.teacherNotes && <p className="text-emerald-800">"{entry.teacherNotes}"</p>}
+              </div>
+            )}
 
             {/* Save Button */}
             <button
@@ -397,12 +445,12 @@ export const MutabaahModule: React.FC<MutabaahModuleProps> = ({ studentName }) =
               className="w-full py-3 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded-2xl text-xs transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs active:scale-98"
             >
               <Save className="w-4 h-4" />
-              <span>Simpan Jurnal Ibadah Hari Ini</span>
+              <span>Simpan & Kirim ke Akun Orang Tua</span>
             </button>
 
             {saveToast && (
               <div className="p-2.5 rounded-xl bg-teal-100 text-teal-900 border border-teal-300 text-xs font-bold text-center animate-in fade-in">
-                Alhamdulillah! Jurnal Mutaba'ah berhasil disimpan dan tersinkronisasi ke Ustadz & Wali Kelas.
+                Alhamdulillah! Jurnal Ibadah {student.nickname} berhasil disimpan dan langsung tersinkronisasi ke akun {student.parentName} & Ustadz.
               </div>
             )}
           </div>

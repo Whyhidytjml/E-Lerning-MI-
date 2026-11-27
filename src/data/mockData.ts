@@ -198,8 +198,19 @@ export const mockUserAccounts: UserAccount[] = [
     email: 'aisyah.family@gmail.com',
     avatar: '🧕🏻',
     identifier: 'ID Wali: WALI-081234567890',
-    title: 'Wali dari Ahmad (Kls 2) & Fatimah (Kls 5)',
-    pairedStudentIds: ['std_01', 'std_02']
+    title: 'Wali dari Ahmad Fauzi Mubarak (Kelas 2)',
+    pairedStudentIds: ['std_01']
+  },
+  {
+    id: 'usr_parent_04',
+    username: 'wali.fatimah',
+    role: 'orang_tua',
+    name: 'Ibu Fatmawati / Bapak Yusuf',
+    email: 'fatmawati.yusuf@gmail.com',
+    avatar: '🧕🏽',
+    identifier: 'ID Wali: WALI-081299001122',
+    title: 'Wali dari Fatimah Az-Zahra (Kelas 5)',
+    pairedStudentIds: ['std_02']
   },
   {
     id: 'usr_parent_02',
@@ -222,6 +233,28 @@ export const mockUserAccounts: UserAccount[] = [
     identifier: 'ID Wali: WALI-081355667788',
     title: 'Wali dari Zaidan Al-Fatih (Kelas 5)',
     pairedStudentIds: ['std_09']
+  },
+  {
+    id: 'usr_parent_05',
+    username: 'umar.habasyi',
+    role: 'orang_tua',
+    name: 'Bapak Umar Habasyi',
+    email: 'umar.habasyi@gmail.com',
+    avatar: '🧔🏽',
+    identifier: 'ID Wali: WALI-081399881122',
+    title: 'Wali dari Bilal Habasyi Putra (Kelas 2)',
+    pairedStudentIds: ['std_03']
+  },
+  {
+    id: 'usr_parent_06',
+    username: 'maryam.salim',
+    role: 'orang_tua',
+    name: 'Ibu Maryam Salim',
+    email: 'maryam.salim@gmail.com',
+    avatar: '👩🏻‍🦱',
+    identifier: 'ID Wali: WALI-081544332211',
+    title: 'Wali dari Zahra Humaira (Kelas 2)',
+    pairedStudentIds: ['std_04']
   },
   {
     id: 'usr_admin_01',
@@ -440,8 +473,8 @@ export const mockStudents: Student[] = [
     streakDays: 14,
     juzProgress: 82,
     currentSurah: 'An-Naba (Surat ke-78)',
-    parentName: 'Bunda Aisyah / Ayah Zulkifli',
-    parentPhone: '081234567890',
+    parentName: 'Ibu Fatmawati / Bapak Yusuf',
+    parentPhone: '081299001122',
     status: 'Aktif'
   },
   {
@@ -971,6 +1004,56 @@ export const mockLiaisonMessages: LiaisonMessage[] = [
     timestamp: '2026-11-04 06:55',
     tag: 'Pengumuman',
     content: "Pengumuman: Hari Kamis besok ada agenda Shalat Dhuha berjamaah dan latihan Manasik Haji Cilik di aula madrasah. Mohon ananda membawa pakaian ihram/baju putih bersih.",
+    isRead: false
+  },
+  {
+    id: 'msg_04',
+    studentId: 'std_02',
+    senderRole: 'guru',
+    senderName: "Ustadzah Fatimah Nur, M.Pd",
+    timestamp: '2026-11-04 08:15',
+    tag: 'Hafalan',
+    content: "Assalamu'alaikum Ibu Fatmawati. Alhamdulillah hafalan Surah An-Naba ayat 1-20 ananda Fatimah sudah baik (Jayyid Jiddan 92). Mohon didampingi murajaah panjang mad di rumah ya Bu.",
+    isRead: false
+  },
+  {
+    id: 'msg_05',
+    studentId: 'std_05',
+    senderRole: 'guru',
+    senderName: "Ustadzah Fatimah Nur, M.Pd",
+    timestamp: '2026-11-04 09:05',
+    tag: 'Akademik',
+    content: "Assalamu'alaikum Bapak Khalid / Ibu Khadijah. Alhamdulillah ananda Hamzah aktif berdiskusi di kelas Fikih & Matematika hari ini serta hafalan Surah An-Nazi'at mencapai predikat Mumtaz (94).",
+    isRead: false
+  },
+  {
+    id: 'msg_06',
+    studentId: 'std_09',
+    senderRole: 'guru',
+    senderName: "Ustadzah Fatimah Nur, M.Pd",
+    timestamp: '2026-11-04 11:30',
+    tag: 'Hafalan',
+    content: "Assalamu'alaikum Ibu Sarah / Bapak Hendra. Setoran Surah Abasa ayat 1-25 ananda Zaidan hari ini sangat tartil (Mumtaz 95). InsyaAllah pekan depan lanjut ayat 26-42.",
+    isRead: false
+  },
+  {
+    id: 'msg_07',
+    studentId: 'std_03',
+    senderRole: 'guru',
+    senderName: "Ustadz Ridwan, S.Pd.I",
+    timestamp: '2026-11-04 10:10',
+    tag: 'Ibadah',
+    content: "Assalamu'alaikum Bapak Umar. Ananda Bilal hari ini tertib mengikuti shalat Dhuha berjamaah dan setoran Surah Al-Ma'un.",
+    isRead: false
+  },
+  {
+    id: 'msg_08',
+    studentId: 'std_04',
+    senderRole: 'guru',
+    senderName: "Ustadz Ridwan, S.Pd.I",
+    timestamp: '2026-11-04 10:20',
+    tag: 'Hafalan',
+    content: "Assalamu'alaikum Ibu Maryam. Alhamdulillah bacaan Surah At-Takatsur ananda Zahra semakin lancar dan rapi tajwidnya.",
     isRead: false
   }
 ];

@@ -166,6 +166,14 @@ export const Header: React.FC<HeaderProps> = ({
             Pantauan Ananda
           </button>
           <button
+            onClick={() => { soundEngine.playClick(); onTabChange('jurnal_ibadah'); }}
+            className={`hover:text-rose-700 transition-colors whitespace-nowrap cursor-pointer pb-1 ${
+              activeTab === 'jurnal_ibadah' ? 'text-rose-800 font-bold border-b-2 border-rose-600' : ''
+            }`}
+          >
+            Jurnal Ibadah
+          </button>
+          <button
             onClick={() => { soundEngine.playClick(); onTabChange('status_tugas'); }}
             className={`hover:text-rose-700 transition-colors whitespace-nowrap cursor-pointer pb-1 ${
               activeTab === 'status_tugas' ? 'text-rose-800 font-bold border-b-2 border-rose-600' : ''

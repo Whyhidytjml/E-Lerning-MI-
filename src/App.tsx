@@ -186,7 +186,7 @@ export default function App() {
 
             {activeTab === 'mutabaah' && (
               <MutabaahModule
-                studentName={activeStudent.nickname}
+                student={activeStudent}
               />
             )}
           </>
@@ -220,6 +220,7 @@ export default function App() {
           <ParentDashboard
             initialTab={
               activeTab === 'beranda' ? 'beranda' :
+              activeTab === 'jurnal_ibadah' ? 'jurnal_ibadah' :
               activeTab === 'status_tugas' ? 'status_tugas' :
               activeTab === 'rekap_readonly' ? 'rekap_readonly' :
               activeTab === 'penghubung' ? 'penghubung' : 'beranda'

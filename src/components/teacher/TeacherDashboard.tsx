@@ -6,7 +6,8 @@ import {
   mockAssignments,
   mockLearningMaterials,
   mockLiaisonMessages,
-  mockUserAccounts
+  mockUserAccounts,
+  mockStudents
 } from '../../data/mockData';
 import { AttendanceRecord, TahfizSubmission, MutabaahEntry, Assignment, LearningMaterial, LiaisonMessage, Subject, UserAccount, CbtExamResult } from '../../types/lms';
 import { soundEngine } from '../../utils/audio';
@@ -17,6 +18,7 @@ import { checkMaterialScheduleAccess, getActiveDemoWindow, getUpcomingDemoWindow
 import { getStoredSubjects, SUBJECTS_UPDATED_EVENT } from '../../utils/subjectsStorage';
 import { getCbtResults, updateCbtTeacherNote, CBT_RESULTS_UPDATED_EVENT } from '../../utils/cbtStorage';
 import { getStoredQuestionBank, QUESTION_BANK_UPDATED_EVENT } from '../../utils/questionBankStorage';
+import { getStudentMutabaah, saveStudentMutabaah, MUTABAAH_UPDATED_EVENT } from '../../utils/mutabaahStorage';
 import { cbtSubjectList, getShuffledQuestionsForStudent, CbtQuestionItem } from '../../data/cbtQuestions';
 import { MaterialReaderModal } from '../common/MaterialReaderModal';
 import { QuestionBankPanel } from './QuestionBankPanel';
@@ -244,10 +246,36 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [asgInstructions, setAsgInstructions] = useState('');
   const [assignmentSuccessToast, setAssignmentSuccessToast] = useState<string | null>(null);
 
-  // Mutabaah Validation State
-  const [mutabaahEntry, setMutabaahEntry] = useState<MutabaahEntry>(mockMutabaahToday);
-  const [teacherFeedbackNote, setTeacherFeedbackNote] = useState('Alhamdulillah Ahmad sangat istiqomah shalat subuh ke masjid. Pertahankan ya nak.');
+  // Mutabaah Validation State (Synced per student across Student, Parent, and Teacher)
+  const [selectedMutabaahStudentId, setSelectedMutabaahStudentId] = useState<string>(mockStudents[0]?.id || 'std_01');
+  const [mutabaahEntry, setMutabaahEntry] = useState<MutabaahEntry>(() =>
+    getStudentMutabaah(mockStudents[0]?.id || 'std_01')
+  );
+  const [teacherFeedbackNote, setTeacherFeedbackNote] = useState(
+    () => getStudentMutabaah(mockStudents[0]?.id || 'std_01').teacherNotes || 'Alhamdulillah ananda istiqomah menjaga shalat berjamaah dan murajaah. Pertahankan ya nak.'
+  );
   const [isValidated, setIsValidated] = useState(mutabaahEntry.teacherValidated || false);
+
+  useEffect(() => {
+    const syncTeacherMutabaah = () => {
+      const latest = getStudentMutabaah(selectedMutabaahStudentId);
+      setMutabaahEntry(latest);
+      setIsValidated(Boolean(latest.teacherValidated));
+      if (latest.teacherNotes) {
+        setTeacherFeedbackNote(latest.teacherNotes);
+      }
+    };
+    syncTeacherMutabaah();
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'madrasahku_mutabaah_entries') syncTeacherMutabaah();
+    };
+    window.addEventListener(MUTABAAH_UPDATED_EVENT, syncTeacherMutabaah);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(MUTABAAH_UPDATED_EVENT, syncTeacherMutabaah);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [selectedMutabaahStudentId]);
 
   // Tahfiz Evaluation Form State
   const [evalPredicate, setEvalPredicate] = useState<'Mumtaz' | 'Jayyid Jiddan' | 'Jayyid' | 'Perlu Muraja\'ah'>('Mumtaz');
@@ -440,13 +468,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const handleValidateMutabaah = () => {
     soundEngine.playReward();
     confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
-    setIsValidated(true);
-    setMutabaahEntry(prev => ({
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const saved = saveStudentMutabaah(selectedMutabaahStudentId, (prev) => ({
       ...prev,
       teacherValidated: true,
       teacherValidatorName: activeTeacherName,
-      teacherValidatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16)
+      teacherValidatedAt: nowStr,
+      teacherNotes: teacherFeedbackNote.trim()
     }));
+    setIsValidated(true);
+    setMutabaahEntry(saved);
   };
 
   const handleSaveTahfizEval = () => {
@@ -1122,10 +1153,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           {gradingSubTab === 'mutabaah' && (
             <div className="space-y-4">
               <div className="p-5 rounded-2xl border border-slate-200 bg-[#FCFDFD] space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-bold text-slate-400 uppercase">Jurnal Santri:</span>
-                    <h4 className="text-base font-bold text-slate-900">Ahmad Fauzi Mubarak (Kelas 2)</h4>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <span className="text-xs font-bold text-slate-400 uppercase block">Pilih Santri untuk Validasi Jurnal:</span>
+                    <select
+                      value={selectedMutabaahStudentId}
+                      onChange={(e) => setSelectedMutabaahStudentId(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      {mockStudents.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.avatar} {s.name} ({s.gradeLabel})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   {isValidated ? (
                     <span className="px-3 py-1 rounded-xl bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold flex items-center gap-1.5">
@@ -1144,33 +1185,41 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                    <span className="text-slate-500 block">Subuh</span>
-                    <span className="font-bold text-emerald-900">🕌 Masjid</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                    <span className="text-slate-500 block">Dzuhur</span>
-                    <span className="font-bold text-emerald-900">🕌 Masjid</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-center">
-                    <span className="text-slate-500 block">Ashar</span>
-                    <span className="font-bold text-teal-900">🏠 Rumah</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                    <span className="text-slate-500 block">Maghrib</span>
-                    <span className="font-bold text-emerald-900">🕌 Masjid</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-center">
-                    <span className="text-slate-500 block">Isya</span>
-                    <span className="font-bold text-teal-900">🏠 Rumah</span>
-                  </div>
+                  {(['subuh', 'dzuhur', 'ashar', 'maghrib', 'isya'] as const).map((key) => {
+                    const val = mutabaahEntry.shalat[key];
+                    return (
+                      <div
+                        key={key}
+                        className={`p-2.5 rounded-xl border text-center ${
+                          val === 'masjid'
+                            ? 'bg-emerald-50 border-emerald-200'
+                            : val === 'munfarid'
+                            ? 'bg-teal-50 border-teal-200'
+                            : 'bg-rose-50 border-rose-200'
+                        }`}
+                      >
+                        <span className="text-slate-500 block capitalize">{key}</span>
+                        <span className="font-bold text-slate-900">
+                          {val === 'masjid' ? '🕌 Masjid' : val === 'munfarid' ? '🏠 Rumah' : '⏳ Belum'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-950 space-y-1">
-                  <div className="font-bold">Capaian Tambahan Santri:</div>
-                  <div>• Shalat Dhuha: Sudah ditunaikan berjamaah di madrasah</div>
+                  <div className="font-bold">Capaian Tambahan Santri & Status Orang Tua:</div>
+                  <div>• Shalat Dhuha: {mutabaahEntry.sunnah.dhuha ? 'Sudah ditunaikan' : 'Belum diisi'}</div>
                   <div>• Tadarus Al-Qur'an: {mutabaahEntry.tilawah.detail}</div>
-                  <div>• Catatan Orang Tua: "{mutabaahEntry.parentNotes}"</div>
+                  <div>
+                    • Verifikasi Wali:{' '}
+                    <strong>
+                      {mutabaahEntry.parentSignature
+                        ? `Terverifikasi (${mutabaahEntry.parentSignerName || 'Orang Tua'})`
+                        : 'Belum diverifikasi orang tua'}
+                    </strong>
+                  </div>
+                  <div>• Catatan Orang Tua: "{mutabaahEntry.parentNotes || 'Belum ada catatan'}"</div>
                 </div>
 
                 <div>

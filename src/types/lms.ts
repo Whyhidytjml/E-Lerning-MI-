@@ -118,9 +118,13 @@ export interface MutabaahEntry {
   };
   parentSignature: boolean;
   parentNotes?: string;
+  parentSignerName?: string;
+  parentSignedAt?: string;
   teacherValidated?: boolean;
   teacherValidatorName?: string;
   teacherValidatedAt?: string;
+  teacherNotes?: string;
+  updatedAt?: string;
 }
 
 export interface Assignment {
